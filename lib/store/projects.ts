@@ -5,6 +5,7 @@ import { logActivity } from "./history";
 import { uid } from "../utils";
 import type { Project, Workflow } from "../workflow/types";
 import { getTemplate } from "../templates";
+import { migrateWorkflow } from "../workflow/migrate";
 
 const store = createLocalStore<Project[]>("agentskit:projects", []);
 
@@ -15,7 +16,10 @@ export function getProjects() {
 }
 
 export function getProject(id: string) {
-  return store.get().find((p) => p.id === id);
+  const p = store.get().find((x) => x.id === id);
+  if (!p) return undefined;
+  const workflow = migrateWorkflow(p.workflow);
+  return workflow === p.workflow ? p : { ...p, workflow };
 }
 
 export function useProject(id: string) {

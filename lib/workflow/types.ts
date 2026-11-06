@@ -35,7 +35,9 @@ export type FieldType =
   | "params"
   | "rules"
   | "routes"
-  | "code";
+  | "code"
+  | "combo"
+  | "files";
 
 export interface FieldOption {
   value: string;
@@ -56,6 +58,8 @@ export interface ConfigField {
   /** Only show the field when another field equals one of these values. */
   showIf?: { key: string; equals: (string | boolean)[] };
   required?: boolean;
+  /** Textareas: offer “load from file” */
+  uploadable?: boolean;
 }
 
 export interface PortDef {
@@ -72,6 +76,10 @@ export type Availability = "ready" | "export-only" | "planned";
 export interface ComponentDef {
   type: string;
   category: CategoryId;
+  /** Sub-heading inside the category in the library */
+  group?: string;
+  /** Not offered in the library (kept for older projects) */
+  hidden?: boolean;
   label: string;
   description: string;
   /** When to use it — shown in the library tooltip. */
@@ -133,3 +141,12 @@ export type ParamDef = { name: string; type: "string" | "number" | "boolean"; de
 export type RuleDef = { id: string; label: string; operator: string; value: string };
 export type RouteDef = { id: string; label: string; description: string };
 export type KeyValue = { key: string; value: string };
+
+/** Metadata for a document uploaded into the browser (content lives in IndexedDB). */
+export interface UploadRef {
+  id: string;
+  name: string;
+  size: number;
+  type: string;
+  chars: number;
+}

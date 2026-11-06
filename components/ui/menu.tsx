@@ -32,7 +32,7 @@ export function Menu({ trigger, items, align = "end", className }: { trigger: (p
       {open && (
         <div
           role="menu"
-          className={cn("animate-in absolute top-full z-50 mt-1 min-w-[190px] rounded-xl border border-line bg-panel p-1 shadow-pop", align === "end" ? "right-0" : "left-0")}
+          className={cn("animate-in absolute top-full z-50 mt-1 max-h-[min(420px,60vh)] min-w-[200px] overflow-y-auto rounded-xl border border-line bg-panel p-1 shadow-pop", align === "end" ? "right-0" : "left-0")}
         >
           {items.map((it, i) =>
             it === "sep" ? (

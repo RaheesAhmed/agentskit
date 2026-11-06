@@ -10,19 +10,20 @@ import { CodeView } from "@/components/builder/code-view";
 import { TEMPLATES, getTemplate } from "@/lib/templates";
 import { generateProject } from "@/lib/codegen/generate";
 import { COMPONENTS } from "@/lib/workflow/registry";
+import { PREBUILT_TOOLS, PROVIDERS } from "@/lib/workflow/catalog";
 import { ThemeToggle } from "@/components/theme-toggle";
 
 const FEATURES = [
   { icon: MousePointer2, title: "Drag, drop, connect", text: "Pull agents, models, tools and memory from a searchable library. Connect them left-to-right for execution order and bottom-up for resources." },
   { icon: Layers, title: `${COMPONENTS.length} real components`, text: "Agents, sub-agents, DeepAgents, routers, loops, human approval, RAG pipelines, MCP servers, skills and plugins — each with a focused config panel." },
   { icon: FlaskConical, title: "Test with real models", text: "Run the workflow against OpenAI, Anthropic or Gemini and watch it execute node by node, with tool calls, outputs and errors. Nothing is simulated." },
-  { icon: Code2, title: "Export clean Node.js", text: "Get a modular ES-module project — models, tools, agents and a LangGraph StateGraph that mirrors your canvas — ready for npm start." },
+  { icon: Code2, title: "Export TypeScript or JavaScript", text: "Get a strictly-typed TypeScript (or plain JS) project — models, tools, agents and a LangGraph StateGraph that mirrors your canvas — ready for npm start." },
   { icon: ShieldCheck, title: "Validation built in", text: "Missing models, dangling branches, duplicate tool names, approvals without a checkpointer — problems are flagged before you run or export." },
   { icon: Download, title: "Local-first, no sign-up", text: "Start building immediately. Projects and history live in your browser; back them up as JSON whenever you like." },
 ];
 
 const INTEGRATIONS = [
-  { name: "LangChain.js", text: "createAgent, tools, middleware and chat models via initChatModel.", icon: Bot },
+  { name: "LangChain.js", text: `createAgent, middleware, ${PROVIDERS.length - 1} chat model providers via initChatModel, and ${PREBUILT_TOOLS.length} prebuilt tools.`, icon: Bot },
   { name: "LangGraph.js", text: "StateGraph, conditional edges, checkpointers, stores and interrupts.", icon: Network },
   { name: "Deep Agents", text: "createDeepAgent with planning, a virtual filesystem, sub-agents and skills.", icon: Sparkles },
   { name: "MCP", text: "Connect stdio or Streamable HTTP servers with @langchain/mcp-adapters.", icon: Server },
@@ -37,7 +38,7 @@ const STEPS = [
 
 export default function Home() {
   const sample = generateProject({ ...getTemplate("customer-support")!, id: "demo", createdAt: 0, updatedAt: 0 } as never);
-  const graphFile = sample.files.find((f) => f.path === "src/graph.js")!;
+  const graphFile = sample.files.find((f) => f.path === "src/graph.ts")!;
   const snippet = graphFile.content.slice(graphFile.content.indexOf("export const graph"));
 
   return (
@@ -124,7 +125,7 @@ export default function Home() {
                   Every component maps to a documented API. Integrations that can&apos;t run in a hosted test (local files, databases, stdio MCP) are labelled clearly and still export as working code.
                 </p>
                 <div className="mt-6 flex flex-wrap gap-2">
-                  {["OpenAI", "Anthropic", "Google Gemini", "Groq", "Mistral", "Ollama", "Tavily", "Postgres"].map((p) => (
+                  {PROVIDERS.filter((p) => p.value !== "custom").map((p) => p.label.replace(/ \(.*\)$/, "")).map((p) => (
                     <span key={p} className="rounded-full border border-line px-3 py-1 text-[12px] text-muted">
                       {p}
                     </span>
@@ -187,10 +188,10 @@ export default function Home() {
             </div>
             <div className="overflow-hidden rounded-xl border border-line bg-bg shadow-soft">
               <div className="flex items-center gap-2 border-b border-line px-4 py-2 font-mono text-[12px] text-muted">
-                <Code2 className="size-3.5" /> src/graph.js <span className="text-faint">— generated from “Customer Support Agent”</span>
+                <Code2 className="size-3.5" /> src/graph.ts <span className="text-faint">— generated from “Customer Support Agent”</span>
               </div>
               <div className="max-h-[380px] overflow-auto">
-                <CodeView code={snippet.trimEnd()} language="javascript" />
+                <CodeView code={snippet.trimEnd()} language="typescript" />
               </div>
             </div>
           </div>

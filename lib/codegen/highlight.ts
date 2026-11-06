@@ -3,13 +3,14 @@
 export type Token = { t: string; c?: "k" | "s" | "n" | "c" | "f" | "p" };
 
 const KEYWORDS = new Set(
-  "import export from const let var function async await return if else for while of in new try catch finally throw default class extends typeof instanceof switch case break continue true false null undefined this".split(" "),
+  "import export from const let var function async await return if else for while of in new try catch finally throw default class extends typeof instanceof switch case break continue true false null undefined this type interface as satisfies keyof readonly unknown never".split(" "),
 );
 
 const JS = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(`(?:\\[\s\S]|[^`\\])*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(\b\d[\d_.]*\b)|([A-Za-z_$][\w$]*)(?=\s*\()|([A-Za-z_$][\w$]*)|([{}()[\];,.:=<>+\-*/!?&|]+)/g;
 
 export function tokenize(code: string, language: string): Token[][] {
   const lines = code.split("\n");
+  if (language === "text") return lines.map((l) => [{ t: l }]);
   if (language === "markdown") {
     return lines.map((l) => {
       if (/^#{1,6} /.test(l)) return [{ t: l, c: "k" }];

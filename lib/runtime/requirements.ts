@@ -1,7 +1,7 @@
 import { WorkflowGraph, cfg } from "../workflow/graph";
-import { getComponent, providerInfo } from "../workflow/registry";
+import { getComponent } from "../workflow/registry";
+import { prebuiltTool, providerInfo, providerKeyEnv } from "../workflow/catalog";
 import type { Workflow } from "../workflow/types";
-import { RUNNABLE_PROVIDERS } from "./events";
 
 export interface RunRequirements {
   credentials: { name: string; reason: string }[];
@@ -16,25 +16,37 @@ export function runRequirements(wf: Workflow): RunRequirements {
   const used = g.usedNodes();
   const creds = new Map<string, string>();
   const unsupported: RunRequirements["unsupported"] = [];
+  const need = (name: string, reason: string) => {
+    if (!creds.has(name)) creds.set(name, reason);
+  };
 
   for (const n of wf.nodes) {
     if (!used.has(n.id)) continue;
     const def = getComponent(n.type);
     if (!def) continue;
+
     if (n.type.startsWith("model.")) {
-      const provider = n.type.split(".")[1];
-      if (RUNNABLE_PROVIDERS.includes(provider)) {
-        const info = providerInfo(provider);
-        creds.set(info.env, `${n.data.label} model`);
-      } else {
-        unsupported.push({ nodeId: n.id, label: n.data.label, reason: `${def.label} models only run in exported code.`, blocking: true });
+      const provider = n.type.slice("model.".length);
+      const info = providerInfo(provider);
+      if (!info.runnable) {
+        unsupported.push({ nodeId: n.id, label: n.data.label, reason: `${info.label} models only run in exported code.`, blocking: true });
+        continue;
       }
+      const key = providerKeyEnv(provider, n.data.config);
+      if (key) need(key, `${n.data.label} model`);
       continue;
     }
-    if (n.type === "tool.webSearch") {
-      creds.set("TAVILY_API_KEY", `${n.data.label}`);
+    if (n.type.startsWith("prebuilt.")) {
+      const spec = prebuiltTool(n.type.slice("prebuilt.".length));
+      if (!spec) continue;
+      if (!spec.runnable) {
+        unsupported.push({ nodeId: n.id, label: n.data.label, reason: `${spec.label} only runs in exported code. It is left out of the test run.`, blocking: false });
+        continue;
+      }
+      for (const e of spec.env) need(e.name, spec.label);
       continue;
     }
+    if (n.type === "rag.embeddings" || n.type === "rag.pipeline") need("OPENAI_API_KEY", `${n.data.label} (embeddings)`);
     if (n.type === "tool.custom" && cfg(n, "mode") === "code") {
       unsupported.push({ nodeId: n.id, label: n.data.label, reason: "Custom code isn't executed on AgentsKit servers. The tool is left out of the test run.", blocking: false });
       continue;

@@ -18,7 +18,7 @@ import {
   ArrowLeft, Undo2, Redo2, ZoomIn, ZoomOut, Maximize, Workflow, ShieldCheck, Play, Code2, MoreHorizontal, PanelLeft, PanelRight,
   Copy, Download, Trash2, Keyboard, Check, Loader2, CircleAlert, LayoutTemplate,
 } from "lucide-react";
-import { useBuilder, toWorkflow, isValidConnection, type AkNode, type AkEdge } from "@/lib/builder/store";
+import { useBuilder, toWorkflow, isValidConnection, findCompatibleConnection, type AkNode, type AkEdge } from "@/lib/builder/store";
 import { autoLayout } from "@/lib/builder/layout";
 import { getProject, saveProject, duplicateProject, deleteProject, renameProject } from "@/lib/store/projects";
 import { useSettings } from "@/lib/store/settings";
@@ -163,12 +163,24 @@ function BuilderInner({ project }: { project: Project }) {
     return () => window.removeEventListener("beforeunload", handler);
   }, [saved, save, settings.autosave]);
 
+  /** Centre of the viewport, nudged to the nearest spot no other node occupies. */
   const centerPosition = useCallback(() => {
     const rect = wrapper.current?.getBoundingClientRect();
     if (!rect) return { x: 0, y: 0 };
-    const p = rf.screenToFlowPosition({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
-    const jitter = (useBuilder.getState().nodes.length % 5) * 24;
-    return { x: p.x - 130 + jitter, y: p.y - 50 + jitter };
+    const c = rf.screenToFlowPosition({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+    const start = { x: Math.round((c.x - 130) / 20) * 20, y: Math.round((c.y - 60) / 20) * 20 };
+    const taken = useBuilder.getState().nodes;
+    const free = (p: { x: number; y: number }) => !taken.some((n) => Math.abs(n.position.x - p.x) < 280 && Math.abs(n.position.y - p.y) < 170);
+    for (let ring = 0; ring < 8; ring++) {
+      for (let dx = -ring; dx <= ring; dx++) {
+        for (let dy = -ring; dy <= ring; dy++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== ring) continue;
+          const p = { x: start.x + dx * 300, y: start.y + dy * 190 };
+          if (free(p)) return p;
+        }
+      }
+    }
+    return start;
   }, [rf]);
 
   const focusNode = useCallback(
@@ -377,11 +389,9 @@ function BuilderInner({ project }: { project: Project }) {
 
       {/* ───────── Workspace */}
       <div className="relative flex min-h-0 flex-1">
-        {showLibrary && (
-          <aside className="absolute inset-y-0 left-0 z-20 w-[264px] border-r border-line bg-panel shadow-pop lg:static lg:shadow-none" aria-label="Component library">
-            <ComponentLibrary onAdd={onAddFromLibrary} />
-          </aside>
-        )}
+        <aside className="relative z-20 flex h-full shrink-0" aria-label="Component library">
+          <ComponentLibrary onAdd={onAddFromLibrary} open={showLibrary} onOpenChange={setShowLibrary} />
+        </aside>
 
         <div className="flex min-w-0 flex-1 flex-col">
           <div ref={wrapper} className="relative min-h-0 flex-1" onDragOver={(e) => (e.preventDefault(), (e.dataTransfer.dropEffect = "move"))} onDrop={onDrop}>
@@ -402,7 +412,18 @@ function BuilderInner({ project }: { project: Project }) {
               minZoom={0.15}
               maxZoom={2}
               defaultEdgeOptions={{ type: "ak" }}
-              connectionRadius={28}
+              connectionRadius={40}
+              onConnectEnd={(event, state) => {
+                if (state.isValid || !state.fromHandle) return;
+                const point = "changedTouches" in event ? event.changedTouches[0] : event;
+                const el = document.elementFromPoint(point.clientX, point.clientY)?.closest(".react-flow__node");
+                const toId = el?.getAttribute("data-id");
+                if (!toId) return;
+                const { nodes: ns, edges: es } = useBuilder.getState();
+                const c = findCompatibleConnection(ns, es, { nodeId: state.fromHandle.nodeId, handleId: state.fromHandle.id ?? null, type: state.fromHandle.type }, toId);
+                if (c) connect(c);
+                else toast("These can't be connected", { tone: "info", description: "Flow handles connect left → right; resources plug into a matching bottom slot." });
+              }}
               proOptions={{ hideAttribution: true }}
               onPaneClick={() => window.innerWidth < 1024 && setShowLibrary(false)}
             >

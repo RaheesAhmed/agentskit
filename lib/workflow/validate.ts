@@ -1,5 +1,6 @@
 import { WorkflowGraph, cfg } from "./graph";
 import { getComponent } from "./registry";
+import { prebuiltTool, providerInfo } from "./catalog";
 import type { Workflow } from "./types";
 import { toIdent } from "../utils";
 
@@ -107,6 +108,21 @@ export function validateWorkflow(wf: Workflow): ValidationResult {
     }
     if (node.type === "skill.plugin" && cfg(node, "packageName", "") && !/^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/.test(cfg(node, "packageName", ""))) {
       add("error", `${label}: “${cfg(node, "packageName")}” is not a valid npm package name.`, node.id);
+    }
+    if ((node.type === "rag.loader" || node.type === "rag.pipeline") && used.has(node.id)) {
+      const count = ((node.data.config.uploads as unknown[]) ?? []).length + ((node.data.config.urls as string[]) ?? []).filter(Boolean).length + ((node.data.config.files as string[]) ?? []).filter(Boolean).length;
+      if (!count) add("warning", `${label} has no documents yet.`, node.id, "Upload files or add web pages in its settings.");
+    }
+    if (node.type.startsWith("prebuilt.")) {
+      const spec = prebuiltTool(node.type.slice("prebuilt.".length));
+      if (spec?.provider) {
+        for (const agent of g.consumers(node.id)) {
+          let model = g.slot(agent.id, "model")[0];
+          if (!model && agent.type === "agent.sub") model = g.slot(g.consumers(agent.id)[0]?.id ?? "", "model")[0];
+          const p = model?.type.slice("model.".length);
+          if (p && p !== spec.provider) add("error", `${label} only works with ${providerInfo(spec.provider).label} models, but ${agent.data.label} uses ${providerInfo(p).label}.`, node.id, `Switch the model, or use a provider-independent search tool like Tavily.`);
+        }
+      }
     }
     if (node.type === "tool.custom" && cfg(node, "mode") === "code") {
       add("info", `${label} uses custom code. It runs in exported code but not in the in-app test runner.`, node.id);

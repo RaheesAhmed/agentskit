@@ -4,7 +4,8 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { Play, Square, KeyRound, Check, X, Loader2, AlertCircle, MinusCircle, Pause, Wrench, ExternalLink, RotateCcw, MessageSquare, Info, ChevronDown } from "lucide-react";
 import { useBuilder, toWorkflow } from "@/lib/builder/store";
 import { runRequirements } from "@/lib/runtime/requirements";
-import { CREDENTIALS, type RunEvent, type RunMessage, type ResumeState } from "@/lib/runtime/events";
+import { credentialInfo, type RunEvent, type RunMessage, type ResumeState } from "@/lib/runtime/events";
+import { getUploads, uploadIdsIn } from "@/lib/store/files";
 import { validateWorkflow, type ValidationResult } from "@/lib/workflow/validate";
 import { secretStore } from "@/lib/store/settings";
 import { logActivity } from "@/lib/store/history";
@@ -116,10 +117,12 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
     let outcome: "success" | "error" | "info" = "info";
     let detail = "Test run stopped";
     try {
+      const stored = await getUploads(uploadIdsIn(workflow.nodes));
+      const documents = Object.fromEntries(Object.entries(stored).map(([id, f]) => [id, { name: f.name, text: f.text }]));
       const res = await fetch("/api/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workflow, input, history: reqs.hasMemory ? history : [], credentials: secretStore.all(), resume }),
+        body: JSON.stringify({ workflow, input, history: reqs.hasMemory ? history : [], credentials: secretStore.all(), documents, resume }),
         signal: ctrl.signal,
       });
       if (!res.ok || !res.body) throw new Error((await res.text()) || `Request failed (${res.status})`);
@@ -222,7 +225,7 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
             </div>
             <div className="mt-2.5 space-y-2.5">
               {reqs.credentials.map((c) => {
-                const info = CREDENTIALS[c.name];
+                const info = credentialInfo(c.name);
                 const set = !!secretStore.get(c.name);
                 return (
                   <div key={c.name}>
@@ -235,17 +238,17 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
                             <X className="size-3" />
                           </button>
                         </span>
-                      ) : (
-                        <a href={info?.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-accent hover:underline">
+                      ) : info.url ? (
+                        <a href={info.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-accent hover:underline">
                           Get a key <ExternalLink className="size-3" />
                         </a>
-                      )}
+                      ) : null}
                     </div>
                     {!set && (
                       <Input
                         type="password"
                         autoComplete="off"
-                        placeholder={`${info?.label ?? c.name} — used by ${c.reason}`}
+                        placeholder={`${info.label} — used by ${c.reason}`}
                         value={drafts[c.name] ?? ""}
                         onChange={(e) => setDrafts((d) => ({ ...d, [c.name]: e.target.value }))}
                         onKeyDown={(e) => e.key === "Enter" && saveKeys()}

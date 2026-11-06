@@ -1,4 +1,5 @@
 import type { CategoryId, ComponentDef, ConfigField, PortDef } from "./types";
+import { PROVIDERS, PREBUILT_TOOLS, TOOL_GROUPS, providerInfo, type PrebuiltTool, type ProviderSpec } from "./catalog";
 
 export const CATEGORIES: { id: CategoryId; label: string; color: string; description: string }[] = [
   { id: "agents", label: "Agents", color: "var(--cat-agents)", description: "Reasoning units that call models and tools" },
@@ -11,64 +12,71 @@ export const CATEGORIES: { id: CategoryId; label: string; color: string; descrip
   { id: "skills", label: "Skills & Plugins", color: "var(--cat-skills)", description: "Extend agent capabilities" },
 ];
 
-export const PROVIDERS = [
-  { value: "openai", label: "OpenAI", pkg: "@langchain/openai", env: "OPENAI_API_KEY", models: ["gpt-5.5", "gpt-5.5-mini", "gpt-5", "gpt-5-mini", "gpt-4.1"] },
-  { value: "anthropic", label: "Anthropic", pkg: "@langchain/anthropic", env: "ANTHROPIC_API_KEY", models: ["claude-sonnet-5", "claude-opus-5", "claude-haiku-5", "claude-sonnet-4-6"] },
-  { value: "google", label: "Google Gemini", pkg: "@langchain/google", env: "GOOGLE_API_KEY", models: ["gemini-3.6-flash", "gemini-3.7-flash", "gemini-3-pro"] },
-  { value: "groq", label: "Groq", pkg: "@langchain/groq", env: "GROQ_API_KEY", models: ["llama-3.3-70b-versatile", "openai/gpt-oss-120b"] },
-  { value: "mistralai", label: "Mistral AI", pkg: "@langchain/mistralai", env: "MISTRAL_API_KEY", models: ["mistral-large-latest", "mistral-small-latest"] },
-  { value: "ollama", label: "Ollama (local)", pkg: "@langchain/ollama", env: "", models: ["llama3.2", "qwen3", "gpt-oss"] },
-] as const;
-
-export type ProviderId = (typeof PROVIDERS)[number]["value"];
-
-export function providerInfo(id: string) {
-  return PROVIDERS.find((p) => p.value === id) ?? PROVIDERS[0];
-}
+export { PROVIDERS, providerInfo } from "./catalog";
 
 const OUT: PortDef[] = [{ id: "out", kind: "flow" }];
 
-const modelFields = (provider: string): ConfigField[] => [
-  {
-    key: "model",
-    label: "Model",
-    type: "select",
-    options: providerInfo(provider).models.map((m) => ({ value: m, label: m })),
-    help: "Pick a model or type a custom model name below.",
-  },
-  { key: "customModel", label: "Custom model name", type: "text", placeholder: "Overrides the selection above", advanced: true },
-  { key: "temperature", label: "Temperature", type: "slider", min: 0, max: 2, step: 0.1, help: "Lower is more deterministic. Some newer models only accept the provider default." },
-  { key: "maxTokens", label: "Max output tokens", type: "number", min: 1, placeholder: "Provider default", advanced: true },
-  { key: "maxRetries", label: "Max retries", type: "number", min: 0, max: 15, advanced: true },
-  { key: "timeout", label: "Timeout (ms)", type: "number", min: 1000, advanced: true },
-];
-
-const modelDef = (provider: ProviderId, description: string, extra: Partial<ComponentDef> = {}): ComponentDef => {
-  const info = providerInfo(provider);
+const modelDef = (p: ProviderSpec): ComponentDef => {
+  const extra: ConfigField[] = [];
+  if (p.value === "custom") {
+    extra.push(
+      { key: "baseUrl", label: "Base URL", type: "text", required: true, placeholder: "https://openrouter.ai/api/v1", help: "The OpenAI-compatible endpoint, usually ending in /v1." },
+      { key: "apiKeyEnv", label: "API key env var", type: "text", placeholder: "CUSTOM_LLM_API_KEY", help: "Name of the environment variable that holds the key." },
+    );
+  }
+  if (p.value === "ollama") extra.push({ key: "baseUrl", label: "Base URL", type: "text", placeholder: "http://localhost:11434" });
   return {
-    type: `model.${provider}`,
+    type: `model.${p.value}`,
     category: "models",
-    label: info.label,
-    description,
+    group: p.value === "custom" ? "Custom" : ["openai", "anthropic", "google"].includes(p.value) ? "Popular" : "More providers",
+    label: p.label,
+    description: p.value === "custom" ? p.note! : `${p.label} chat models via ${p.pkg} (initChatModel provider "${p.value}").${p.note ? ` ${p.note}` : ""}`,
     usage: "Connect to the Model slot of an agent, router or summarizing memory.",
-    icon: "Cpu",
+    icon: p.value === "custom" ? "Settings2" : "Cpu",
     provides: "model",
     fields: [
-      ...modelFields(provider),
-      ...(provider === "ollama"
-        ? [{ key: "baseUrl", label: "Base URL", type: "text", placeholder: "http://localhost:11434" } as ConfigField]
-        : []),
+      ...extra,
+      {
+        key: "model",
+        label: p.value === "azure_openai" ? "Deployment / model" : "Model",
+        type: "combo",
+        required: true,
+        options: p.models.map((m) => ({ value: m, label: m })),
+        help: p.models.length ? "Choose a suggestion or type any model name the provider supports." : "Type the model name your endpoint expects.",
+      },
+      { key: "temperature", label: "Temperature", type: "slider", min: 0, max: 2, step: 0.1, help: "Lower is more deterministic. Some newer models only accept the provider default." },
+      { key: "maxTokens", label: "Max output tokens", type: "number", min: 1, placeholder: "Provider default", advanced: true },
+      { key: "maxRetries", label: "Max retries", type: "number", min: 0, max: 15, advanced: true },
+      { key: "timeout", label: "Timeout (ms)", type: "number", min: 1000, advanced: true },
     ],
-    defaults: { model: info.models[0], customModel: "", temperature: "", maxTokens: "", maxRetries: 6, timeout: "", baseUrl: "" },
-    availability: "ready",
-    packages: [info.pkg],
-    ...extra,
+    defaults: { model: p.models[0] ?? "", temperature: "", maxTokens: "", maxRetries: 6, timeout: "", baseUrl: "", apiKeyEnv: p.value === "custom" ? "CUSTOM_LLM_API_KEY" : "" },
+    availability: p.runnable ? "ready" : "export-only",
+    availabilityNote: p.runnable ? undefined : `Runs in exported code. ${p.note ?? "Not available in the in-app test runner."}`,
+    packages: [p.pkg],
   };
 };
 
+const prebuiltDef = (t: PrebuiltTool): ComponentDef => ({
+  type: `prebuilt.${t.id}`,
+  category: "tools",
+  group: TOOL_GROUPS.find((g) => g.id === t.group)?.label,
+  label: t.label,
+  description: t.description,
+  usage: t.provider
+    ? `Built into ${providerInfo(t.provider).label} models — only works on agents whose model is ${providerInfo(t.provider).label}.`
+    : `Connect to an agent's Tools slot.${t.env.length ? ` Needs ${t.env.map((e) => e.name).join(", ")}.` : " No API key needed."}`,
+  icon: t.icon,
+  provides: "tool",
+  fields: t.fields,
+  defaults: t.defaults,
+  availability: t.runnable ? "ready" : "export-only",
+  availabilityNote: t.runnable ? undefined : "Runs in exported code. Not available in the in-app test runner.",
+  packages: t.pkg,
+});
+
 const agentBaseFields: ConfigField[] = [
   { key: "name", label: "Agent name", type: "text", placeholder: "research_agent", help: "Used as the node name in the graph. snake_case works best.", required: true },
-  { key: "systemPrompt", label: "Instructions", type: "textarea", placeholder: "You are a helpful assistant…", help: "The system prompt that shapes the agent's behaviour." },
+  { key: "systemPrompt", label: "Instructions", type: "textarea", uploadable: true, placeholder: "You are a helpful assistant…", help: "The system prompt that shapes the agent's behaviour." },
 ];
 
 const outputFields: ConfigField[] = [
@@ -268,12 +276,7 @@ export const COMPONENTS: ComponentDef[] = [
   },
 
   // ───────────────────────── Models
-  modelDef("openai", "OpenAI chat models (GPT family) via @langchain/openai."),
-  modelDef("anthropic", "Anthropic Claude models via @langchain/anthropic."),
-  modelDef("google", "Google Gemini models via @langchain/google."),
-  modelDef("groq", "Fast inference for open models via @langchain/groq.", { availabilityNote: "Runs in exported code. Not available in the in-app test runner." , availability: "export-only" }),
-  modelDef("mistralai", "Mistral models via @langchain/mistralai.", { availability: "export-only", availabilityNote: "Runs in exported code. Not available in the in-app test runner." }),
-  modelDef("ollama", "Local models served by Ollama via @langchain/ollama.", { availability: "export-only", availabilityNote: "Needs a local Ollama server, so it can't run in the hosted test runner." }),
+  ...PROVIDERS.map(modelDef),
 
   // ───────────────────────── Memory
   {
@@ -351,6 +354,7 @@ export const COMPONENTS: ComponentDef[] = [
   {
     type: "tool.custom",
     category: "tools",
+    group: "Custom & APIs",
     label: "Custom Tool",
     description: "Define your own tool: name, description, parameters and what it returns.",
     usage: "Use a response template for simple tools, or write a JavaScript function body for full control.",
@@ -370,7 +374,7 @@ export const COMPONENTS: ComponentDef[] = [
         ],
       },
       { key: "template", label: "Response", type: "textarea", help: "Use {{param}} to insert arguments.", showIf: { key: "mode", equals: ["template"] } },
-      { key: "code", label: "Function body", type: "code", help: "Receives `args`. Return a string or JSON-serialisable value.", showIf: { key: "mode", equals: ["code"] } },
+      { key: "code", label: "Function body", type: "code", uploadable: true, help: "Receives `args`. Return a string or JSON-serialisable value.", showIf: { key: "mode", equals: ["code"] } },
     ],
     defaults: {
       name: "get_weather",
@@ -387,6 +391,7 @@ export const COMPONENTS: ComponentDef[] = [
   {
     type: "tool.http",
     category: "tools",
+    group: "Custom & APIs",
     label: "HTTP Request",
     description: "Lets the agent call a single HTTP endpoint. Arguments fill {{placeholders}} in the URL and body.",
     usage: "Use for one specific endpoint, e.g. a status check or a lookup.",
@@ -416,6 +421,7 @@ export const COMPONENTS: ComponentDef[] = [
   {
     type: "tool.api",
     category: "tools",
+    group: "Custom & APIs",
     label: "API Integration",
     description: "Connect a REST API with a base URL and auth header. The agent chooses the path, method and body.",
     usage: "Use when the agent should explore several endpoints of the same API.",
@@ -443,25 +449,9 @@ export const COMPONENTS: ComponentDef[] = [
     packages: ["langchain", "zod"],
   },
   {
-    type: "tool.webSearch",
-    category: "tools",
-    label: "Web Search",
-    description: "Search the web with Tavily (@langchain/tavily).",
-    usage: "Give research agents access to current information. Needs a TAVILY_API_KEY.",
-    icon: "Search",
-    provides: "tool",
-    fields: [
-      { key: "maxResults", label: "Max results", type: "number", min: 1, max: 20 },
-      { key: "topic", label: "Topic", type: "select", options: ["general", "news", "finance"].map((v) => ({ value: v, label: v })) },
-      { key: "includeAnswer", label: "Include short answer", type: "toggle", advanced: true },
-    ],
-    defaults: { maxResults: 5, topic: "general", includeAnswer: false },
-    availability: "ready",
-    packages: ["@langchain/tavily"],
-  },
-  {
     type: "tool.python",
     category: "tools",
+    group: "Data & files",
     label: "Python Execution",
     description: "Run Python code produced by the agent inside a sandbox.",
     usage: "Requires a sandboxed interpreter. Not wired yet — use a DeepAgent with a sandbox backend in exported code.",
@@ -475,6 +465,7 @@ export const COMPONENTS: ComponentDef[] = [
   {
     type: "tool.database",
     category: "tools",
+    group: "Data & files",
     label: "Database Tool",
     description: "Lets the agent run SQL against Postgres using the pg driver. Read-only by default.",
     usage: "Use for analytics or lookup agents. Describe your schema in the description.",
@@ -501,6 +492,7 @@ export const COMPONENTS: ComponentDef[] = [
   {
     type: "tool.files",
     category: "tools",
+    group: "Data & files",
     label: "File Operations",
     description: "Read, write and list files inside one sandboxed directory.",
     usage: "Use for agents that draft documents or process local files.",
@@ -515,6 +507,8 @@ export const COMPONENTS: ComponentDef[] = [
     availabilityNote: "Accesses the local filesystem, so it only runs in exported code.",
     packages: ["langchain", "zod"],
   },
+
+  ...PREBUILT_TOOLS.map(prebuiltDef),
 
   // ───────────────────────── MCP
   {
@@ -604,11 +598,13 @@ export const COMPONENTS: ComponentDef[] = [
     icon: "FileInput",
     provides: "documents",
     fields: [
-      { key: "files", label: "File paths", type: "list", help: "Relative to where you run the agent." },
-      { key: "urls", label: "URLs", type: "list", help: "Fetched as text; HTML tags are stripped." },
+      { key: "uploads", label: "Documents", type: "files", help: "PDF, Markdown, text, CSV, JSON or HTML. Files are stored in this browser and bundled into the export." },
+      { key: "urls", label: "Web pages", type: "list", placeholder: "https://…", help: "Fetched as text; HTML tags are stripped." },
+      { key: "files", label: "Local file paths", type: "list", advanced: true, help: "Read from disk when the exported agent runs (relative to the project)." },
     ],
-    defaults: { files: ["./docs/handbook.md"], urls: [] },
-    availability: "export-only",
+    defaults: { uploads: [], files: [], urls: [] },
+    availability: "ready",
+    availabilityNote: "Uploaded documents and web pages work in test runs; local paths only in exported code.",
     packages: ["@langchain/core"],
   },
   {
@@ -625,7 +621,8 @@ export const COMPONENTS: ComponentDef[] = [
       { key: "chunkOverlap", label: "Chunk overlap", type: "number", min: 0 },
     ],
     defaults: { chunkSize: 1000, chunkOverlap: 200 },
-    availability: "export-only",
+    availability: "ready",
+    availabilityNote: "Runs in test runs with uploaded documents and web pages (embeddings need an OpenAI key).",
     packages: ["@langchain/textsplitters"],
   },
   {
@@ -645,7 +642,8 @@ export const COMPONENTS: ComponentDef[] = [
       },
     ],
     defaults: { model: "text-embedding-3-small" },
-    availability: "export-only",
+    availability: "ready",
+    availabilityNote: "Runs in test runs with uploaded documents and web pages (embeddings need an OpenAI key).",
     packages: ["@langchain/openai"],
   },
   {
@@ -662,7 +660,8 @@ export const COMPONENTS: ComponentDef[] = [
     ],
     fields: [],
     defaults: {},
-    availability: "export-only",
+    availability: "ready",
+    availabilityNote: "Runs in test runs with uploaded documents and web pages (embeddings need an OpenAI key).",
     packages: ["@langchain/classic"],
   },
   {
@@ -680,7 +679,8 @@ export const COMPONENTS: ComponentDef[] = [
       { key: "k", label: "Results (k)", type: "number", min: 1, max: 50 },
     ],
     defaults: { name: "search_knowledge_base", description: "Search the internal knowledge base for relevant passages.", k: 4 },
-    availability: "export-only",
+    availability: "ready",
+    availabilityNote: "Runs in test runs with uploaded documents and web pages (embeddings need an OpenAI key).",
     packages: ["langchain", "zod"],
   },
   {
@@ -694,8 +694,9 @@ export const COMPONENTS: ComponentDef[] = [
     fields: [
       { key: "name", label: "Tool name", type: "text", required: true },
       { key: "description", label: "Description", type: "textarea", required: true },
-      { key: "files", label: "File paths", type: "list" },
-      { key: "urls", label: "URLs", type: "list" },
+      { key: "uploads", label: "Documents", type: "files", help: "PDF, Markdown, text, CSV, JSON or HTML. Stored in this browser and bundled into the export." },
+      { key: "urls", label: "Web pages", type: "list", placeholder: "https://…" },
+      { key: "files", label: "Local file paths", type: "list", advanced: true },
       { key: "chunkSize", label: "Chunk size", type: "number", min: 100, advanced: true },
       { key: "chunkOverlap", label: "Chunk overlap", type: "number", min: 0, advanced: true },
       { key: "embeddingModel", label: "Embedding model", type: "select", options: ["text-embedding-3-small", "text-embedding-3-large"].map((v) => ({ value: v, label: v })), advanced: true },
@@ -704,14 +705,16 @@ export const COMPONENTS: ComponentDef[] = [
     defaults: {
       name: "search_docs",
       description: "Search the product documentation.",
-      files: ["./docs/handbook.md"],
+      uploads: [],
+      files: [],
       urls: [],
       chunkSize: 1000,
       chunkOverlap: 200,
       embeddingModel: "text-embedding-3-small",
       k: 4,
     },
-    availability: "export-only",
+    availability: "ready",
+    availabilityNote: "Runs in test runs with uploaded documents and web pages (embeddings need an OpenAI key).",
     packages: ["@langchain/openai", "@langchain/classic", "@langchain/textsplitters", "langchain", "zod"],
   },
 
@@ -865,7 +868,7 @@ export const COMPONENTS: ComponentDef[] = [
     fields: [
       { key: "name", label: "Skill name", type: "text", required: true, placeholder: "write-report" },
       { key: "description", label: "When to use", type: "textarea", required: true },
-      { key: "instructions", label: "Instructions", type: "textarea", required: true },
+      { key: "instructions", label: "Instructions", type: "textarea", required: true, uploadable: true, help: "Upload a SKILL.md to fill name, description and instructions at once." },
     ],
     defaults: {
       name: "write-report",

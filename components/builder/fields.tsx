@@ -1,20 +1,90 @@
 "use client";
 
-import { Plus, Trash2 } from "lucide-react";
-import type { ConfigField, KeyValue, ParamDef, RouteDef, RuleDef } from "@/lib/workflow/types";
+import { useEffect, useRef, useState } from "react";
+import { Plus, Trash2, Upload, FileText, Loader2, Paperclip } from "lucide-react";
+import type { ConfigField, KeyValue, ParamDef, RouteDef, RuleDef, UploadRef } from "@/lib/workflow/types";
+import { ACCEPT, extractText, formatBytes, saveUpload } from "@/lib/store/files";
+import { toast } from "../ui/toast";
+import { cn } from "@/lib/utils";
 import { OPERATOR_OPTIONS } from "@/lib/workflow/registry";
 import { Input, Label, Select, Switch, Textarea } from "../ui/field";
 import { Button } from "../ui/button";
 import { uid } from "@/lib/utils";
 
-type Props = { field: ConfigField; value: unknown; onChange: (v: unknown) => void; id: string };
+type Props = {
+  field: ConfigField;
+  value: unknown;
+  onChange: (v: unknown) => void;
+  /** Update several fields at once (e.g. importing a SKILL.md) */
+  onPatch?: (patch: Record<string, unknown>) => void;
+  id: string;
+};
 
-export function FieldEditor({ field, value, onChange, id }: Props) {
+/** Parses a SKILL.md (YAML frontmatter + body). */
+function parseSkill(text: string) {
+  const m = text.match(/^---\s*\n([\s\S]*?)\n---\s*\n?([\s\S]*)$/);
+  if (!m) return null;
+  const meta: Record<string, string> = {};
+  for (const line of m[1].split("\n")) {
+    const kv = line.match(/^(\w[\w-]*):\s*(.*)$/);
+    if (kv) meta[kv[1]] = kv[2].replace(/^["']|["']$/g, "").trim();
+  }
+  return { name: meta.name, description: meta.description, instructions: m[2].trim() };
+}
+
+function LoadFileButton({ onText, accept = ".md,.txt,.markdown,.js,.ts,.json,.yaml,.yml" }: { onText: (text: string, name: string) => void; accept?: string }) {
+  const ref = useRef<HTMLInputElement>(null);
+  return (
+    <>
+      <button type="button" onClick={() => ref.current?.click()} className="mb-1.5 inline-flex items-center gap-1 text-[11.5px] font-medium text-accent hover:underline">
+        <Paperclip className="size-3" /> Load from file
+      </button>
+      <input
+        ref={ref}
+        type="file"
+        accept={accept}
+        className="hidden"
+        onChange={async (e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (!f) return;
+          try {
+            onText(await extractText(f), f.name);
+          } catch (err) {
+            toast("Couldn't read file", { tone: "error", description: (err as Error).message });
+          }
+        }}
+      />
+    </>
+  );
+}
+
+export function FieldEditor({ field, value, onChange, onPatch, id }: Props) {
   const label = (
     <Label htmlFor={id}>
       {field.label}
       {field.required && <span className="ml-0.5 text-accent">*</span>}
     </Label>
+  );
+  const labelRow = field.uploadable ? (
+    <div className="flex items-center justify-between">
+      {label}
+      <LoadFileButton
+        accept={field.type === "code" ? ".js,.ts,.mjs,.txt" : ".md,.txt,.markdown"}
+        onText={(text, name) => {
+          const skill = field.key === "instructions" ? parseSkill(text) : null;
+          if (skill && onPatch) {
+            onPatch({ ...(skill.name ? { name: skill.name } : {}), ...(skill.description ? { description: skill.description } : {}), instructions: skill.instructions });
+            toast("Skill imported", { description: name });
+          } else {
+            onChange(text);
+            toast("File loaded", { description: name });
+          }
+        }}
+      />
+    </div>
+  ) : (
+    label
   );
   const help = field.help && <p className="mt-1.5 text-[11.5px] leading-snug text-faint">{field.help}</p>;
 
@@ -30,7 +100,7 @@ export function FieldEditor({ field, value, onChange, id }: Props) {
     case "textarea":
       return (
         <div>
-          {label}
+          {labelRow}
           <Textarea id={id} value={String(value ?? "")} placeholder={field.placeholder} onChange={(e) => onChange(e.target.value)} rows={field.key === "systemPrompt" || field.key === "instructions" ? 6 : 3} />
           {help}
         </div>
@@ -38,8 +108,29 @@ export function FieldEditor({ field, value, onChange, id }: Props) {
     case "code":
       return (
         <div>
-          {label}
+          {labelRow}
           <Textarea id={id} value={String(value ?? "")} spellCheck={false} onChange={(e) => onChange(e.target.value)} rows={7} className="font-mono text-[12px]" />
+          {help}
+        </div>
+      );
+    case "combo":
+      return (
+        <div>
+          {label}
+          <Input id={id} list={`${id}-list`} value={String(value ?? "")} placeholder={field.placeholder ?? "Type or pick a model"} onChange={(e) => onChange(e.target.value)} className="font-mono text-[12.5px]" />
+          <datalist id={`${id}-list`}>
+            {(field.options ?? []).map((o) => (
+              <option key={o.value} value={o.value} />
+            ))}
+          </datalist>
+          {help}
+        </div>
+      );
+    case "files":
+      return (
+        <div>
+          {label}
+          <UploadsEditor value={(value as UploadRef[]) ?? []} onChange={onChange} />
           {help}
         </div>
       );
@@ -264,6 +355,88 @@ function RoutesEditor({ value, onChange }: { value: RouteDef[]; onChange: (v: Ro
         </div>
       ))}
       <AddButton onClick={() => onChange([...value, { id: uid("route").replace("route_", "route"), label: `route ${value.length + 1}`, description: "" }])}>Add route</AddButton>
+    </div>
+  );
+}
+
+function UploadsEditor({ value, onChange }: { value: UploadRef[]; onChange: (v: UploadRef[]) => void }) {
+  const ref = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState<string[]>([]);
+  const [over, setOver] = useState(false);
+  const latest = useRef(value);
+  useEffect(() => {
+    latest.current = value;
+  }, [value]);
+
+  const add = async (files: FileList | File[]) => {
+    for (const f of Array.from(files)) {
+      setBusy((b) => [...b, f.name]);
+      try {
+        const saved = await saveUpload(f);
+        latest.current = [...latest.current, saved];
+        onChange(latest.current);
+      } catch (err) {
+        toast(`Couldn't add ${f.name}`, { tone: "error", description: (err as Error).message });
+      } finally {
+        setBusy((b) => b.filter((n) => n !== f.name));
+      }
+    }
+  };
+
+  return (
+    <div className="space-y-1.5">
+      <button
+        type="button"
+        onClick={() => ref.current?.click()}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setOver(true);
+        }}
+        onDragLeave={() => setOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setOver(false);
+          if (e.dataTransfer.files.length) add(e.dataTransfer.files);
+        }}
+        className={cn(
+          "flex w-full flex-col items-center gap-1 rounded-lg border border-dashed px-3 py-4 text-center transition-colors",
+          over ? "border-accent bg-accent-soft" : "border-line-strong hover:border-accent hover:bg-subtle",
+        )}
+      >
+        <Upload className="size-4 text-muted" />
+        <span className="text-[12.5px] font-medium">Drop files or click to upload</span>
+        <span className="text-[11px] text-faint">PDF, MD, TXT, CSV, JSON, HTML · up to 25 MB</span>
+      </button>
+      <input
+        ref={ref}
+        type="file"
+        multiple
+        accept={ACCEPT}
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files?.length) add(e.target.files);
+          e.target.value = "";
+        }}
+      />
+      {busy.map((name) => (
+        <div key={name} className="flex items-center gap-2 rounded-lg border border-line px-2.5 py-1.5 text-[12px] text-muted">
+          <Loader2 className="size-3.5 animate-spin" /> Reading {name}…
+        </div>
+      ))}
+      {value.map((f) => (
+        <div key={f.id} className="group flex items-center gap-2 rounded-lg border border-line bg-subtle px-2.5 py-1.5">
+          <FileText className="size-3.5 shrink-0 text-muted" />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[12.5px]">{f.name}</span>
+            <span className="block text-[10.5px] text-faint">
+              {formatBytes(f.size)} · {f.chars.toLocaleString()} characters
+            </span>
+          </span>
+          <button onClick={() => onChange(value.filter((x) => x.id !== f.id))} className="text-faint opacity-0 group-hover:opacity-100 hover:text-err" aria-label={`Remove ${f.name}`}>
+            <Trash2 className="size-3.5" />
+          </button>
+        </div>
+      ))}
     </div>
   );
 }

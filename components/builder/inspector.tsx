@@ -201,7 +201,7 @@ function NodeInspector({ node, validation, onFocusNode }: { node: AkNode; valida
       {basic.length > 0 && (
         <div className="space-y-4 border-b border-line p-4">
           {basic.map((f) => (
-            <FieldEditor key={f.key} id={`${node.id}-${f.key}`} field={f} value={cfg[f.key]} onChange={(v) => updateConfig(node.id, { [f.key]: v })} />
+            <FieldEditor key={f.key} id={`${node.id}-${f.key}`} field={f} value={cfg[f.key]} onChange={(v) => updateConfig(node.id, { [f.key]: v })} onPatch={(patch) => updateConfig(node.id, patch)} />
           ))}
         </div>
       )}
@@ -214,7 +214,7 @@ function NodeInspector({ node, validation, onFocusNode }: { node: AkNode; valida
           {showAdvanced && (
             <div className="space-y-4 px-4 pb-4">
               {advanced.map((f) => (
-                <FieldEditor key={f.key} id={`${node.id}-${f.key}`} field={f} value={cfg[f.key]} onChange={(v) => updateConfig(node.id, { [f.key]: v })} />
+                <FieldEditor key={f.key} id={`${node.id}-${f.key}`} field={f} value={cfg[f.key]} onChange={(v) => updateConfig(node.id, { [f.key]: v })} onPatch={(patch) => updateConfig(node.id, patch)} />
               ))}
             </div>
           )}

@@ -5,22 +5,27 @@ import "server-only";
 // (local files, databases, custom code, stdio MCP) are reported as skipped —
 // never silently faked.
 
-import { createAgent, initChatModel, tool, type StructuredTool } from "langchain";
+import { createAgent, tool, type StructuredTool } from "langchain";
 import { createDeepAgent } from "deepagents";
-import { TavilySearch } from "@langchain/tavily";
 import { MCPAdapter } from "@langchain/mcp-adapters";
+import { OpenAIEmbeddings } from "@langchain/openai";
+import { MemoryVectorStore } from "@langchain/classic/vectorstores/memory";
+import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
+import type { Document } from "@langchain/core/documents";
+import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import * as z from "zod";
 import { WorkflowGraph, cfg } from "../workflow/graph";
-import { isAgentType, providerInfo } from "../workflow/registry";
+import { isAgentType } from "../workflow/registry";
+import { prebuiltTool, providerInfo } from "../workflow/catalog";
+import { assertPublicUrl, buildModel, evalExpr, loadSources } from "./build";
 import type { KeyValue, ParamDef, RouteDef, RuleDef, WorkflowNode } from "../workflow/types";
 import { validateWorkflow } from "../workflow/validate";
 import { toIdent } from "../utils";
 import type { RunEvent, RunMessage, RunRequest } from "./events";
-import { RUNNABLE_PROVIDERS } from "./events";
 import { runRequirements } from "./requirements";
 
 type Emit = (e: RunEvent) => void;
-type ChatModel = Awaited<ReturnType<typeof initChatModel>>;
+type ChatModel = BaseChatModel;
 
 const MAX_STEPS = 60;
 
@@ -286,18 +291,74 @@ class RunContext {
     if (!modelNode) throw new Error(`${node.data.label} has no model connected.`);
     const cached = this.models.get(modelNode.id);
     if (cached) return cached;
-    const provider = modelNode.type.split(".")[1];
-    if (!RUNNABLE_PROVIDERS.includes(provider)) throw new Error(`${providerInfo(provider).label} isn't available in the test runner.`);
-    const info = providerInfo(provider);
-    const name = cfg<string>(modelNode, "customModel", "") || cfg<string>(modelNode, "model", info.models[0]);
-    const opts: Record<string, unknown> = { apiKey: this.req.credentials[info.env] };
-    const temp = modelNode.data.config.temperature;
-    if (temp !== "" && temp !== undefined) opts.temperature = Number(temp);
-    if (modelNode.data.config.maxTokens) opts.maxTokens = Number(modelNode.data.config.maxTokens);
-    opts.maxRetries = 2;
-    const model = await initChatModel(`${provider}:${name}`, opts);
+    const model = await buildModel(modelNode, this.req.credentials);
     this.models.set(modelNode.id, model);
     return model;
+  }
+
+  private providerOf(node: WorkflowNode) {
+    let m = this.g.slot(node.id, "model")[0];
+    if (!m && node.type === "agent.sub") {
+      const parent = this.g.consumers(node.id)[0];
+      if (parent) m = this.g.slot(parent.id, "model")[0];
+    }
+    return m?.type.slice("model.".length);
+  }
+
+  private stores = new Map<string, Promise<MemoryVectorStore>>();
+  private docs = new Map<string, Promise<Document[]>>();
+
+  /** Documents produced by a loader or splitter node. */
+  private documentsOf(node: WorkflowNode): Promise<Document[]> {
+    const cached = this.docs.get(node.id);
+    if (cached) return cached;
+    const p = (async () => {
+      if (node.type === "rag.loader") {
+        const local = (cfg<string[]>(node, "files", []) ?? []).filter(Boolean);
+        if (local.length) this.emit({ type: "log", level: "warn", nodeId: node.id, message: `Local paths (${local.join(", ")}) are only read by exported code.` });
+        return loadSources(node, this.req.documents ?? {});
+      }
+      if (node.type === "rag.splitter") {
+        const inputs = (await Promise.all(this.g.slot(node.id, "documents").map((d) => this.documentsOf(d)))).flat();
+        return new RecursiveCharacterTextSplitter({ chunkSize: Number(cfg(node, "chunkSize", 1000)), chunkOverlap: Number(cfg(node, "chunkOverlap", 200)) }).splitDocuments(inputs);
+      }
+      return [];
+    })();
+    this.docs.set(node.id, p);
+    return p;
+  }
+
+  private embeddings(model: string) {
+    const apiKey = this.req.credentials.OPENAI_API_KEY;
+    if (!apiKey) throw new Error("Embeddings need OPENAI_API_KEY.");
+    return new OpenAIEmbeddings({ model, apiKey });
+  }
+
+  /** Builds (once) the in-memory vector store behind a retriever or pipeline. */
+  private storeFor(node: WorkflowNode | undefined): Promise<MemoryVectorStore> {
+    if (!node) throw new Error("The retriever has no vector store connected.");
+    const cached = this.stores.get(node.id);
+    if (cached) return cached;
+    const p = (async () => {
+      const t0 = Date.now();
+      let docs: Document[];
+      let store: MemoryVectorStore;
+      if (node.type === "rag.pipeline") {
+        const raw = await loadSources(node, this.req.documents ?? {});
+        docs = await new RecursiveCharacterTextSplitter({ chunkSize: Number(cfg(node, "chunkSize", 1000)), chunkOverlap: Number(cfg(node, "chunkOverlap", 200)) }).splitDocuments(raw);
+        store = new MemoryVectorStore(this.embeddings(cfg(node, "embeddingModel", "text-embedding-3-small")));
+      } else {
+        const emb = this.g.slot(node.id, "embeddings")[0];
+        docs = (await Promise.all(this.g.slot(node.id, "documents").map((d) => this.documentsOf(d)))).flat();
+        store = new MemoryVectorStore(this.embeddings(emb ? cfg(emb, "model", "text-embedding-3-small") : "text-embedding-3-small"));
+      }
+      if (!docs.length) this.emit({ type: "log", level: "warn", nodeId: node.id, message: `${node.data.label} has no documents — upload files or add web pages.` });
+      else await store.addDocuments(docs);
+      this.emit({ type: "log", level: "info", nodeId: node.id, message: `Indexed ${docs.length} chunk(s) in ${((Date.now() - t0) / 1000).toFixed(1)}s.` });
+      return store;
+    })();
+    this.stores.set(node.id, p);
+    return p;
   }
 
   private async toolsFor(node: WorkflowNode): Promise<StructuredTool[]> {
@@ -378,21 +439,42 @@ class RunContext {
           ) as unknown as StructuredTool,
         ];
       }
-      case "tool.webSearch":
+      case "rag.retriever":
+      case "rag.pipeline": {
+        const store = await this.storeFor(t.type === "rag.pipeline" ? t : this.g.slot(t.id, "vectorstore")[0]);
+        const k = Number(cfg(t, "k", 4));
         return [
-          new TavilySearch({
-            maxResults: Number(cfg(t, "maxResults", 5)),
-            topic: cfg(t, "topic", "general") as "general",
-            includeAnswer: !!t.data.config.includeAnswer,
-            tavilyApiKey: this.req.credentials.TAVILY_API_KEY,
-          }) as unknown as StructuredTool,
+          tool(
+            async ({ query }: { query: string }) => {
+              const docs = await store.similaritySearch(query, k);
+              return docs.map((d) => `[${d.metadata.source ?? "doc"}]\n${d.pageContent}`).join("\n\n---\n\n");
+            },
+            { name, description, schema: z.object({ query: z.string().describe("What to search for") }) },
+          ) as unknown as StructuredTool,
         ];
+      }
       case "mcp.tool": {
         const server = this.g.slot(t.id, "server")[0];
         if (!server) return null;
         return this.mcpToolsFrom(server, cfg<string[]>(t, "tools", []) ?? []);
       }
       default:
+        if (t.type.startsWith("prebuilt.")) {
+          const spec = prebuiltTool(t.type.slice("prebuilt.".length));
+          if (!spec) return null;
+          if (spec.provider) {
+            const provider = this.providerOf(owner);
+            if (provider !== spec.provider) {
+              this.emit({ type: "log", level: "warn", nodeId: ownerId, message: `${t.data.label} only works with ${providerInfo(spec.provider).label} models — left out of ${owner.data.label}.` });
+              return null;
+            }
+          }
+          if (!spec.runnable) break;
+          return [(await evalExpr(spec.build(t.data.config), this.req.credentials)) as StructuredTool];
+        }
+        break;
+    }
+    {
         this.emit({ type: "log", level: "warn", nodeId: ownerId, message: `${t.data.label} isn't available in test runs and was left out of ${owner.data.label}'s tools.` });
         return null;
     }
@@ -548,32 +630,6 @@ export function matches(text: string, operator: string, value: string) {
   }
 }
 
-/** Blocks requests to private networks from the shared test runner. */
-function assertPublicUrl(raw: string) {
-  let u: URL;
-  try {
-    u = new URL(raw);
-  } catch {
-    throw new Error(`Invalid URL: ${raw}`);
-  }
-  if (!["http:", "https:"].includes(u.protocol)) throw new Error("Only http(s) URLs are allowed.");
-  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  const privateHost =
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host.endsWith(".internal") ||
-    host.endsWith(".local") ||
-    /^127\./.test(host) ||
-    /^10\./.test(host) ||
-    /^192\.168\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-    /^169\.254\./.test(host) ||
-    /^0\./.test(host) ||
-    host === "::1" ||
-    /^f[cd][0-9a-f]{2}:/.test(host) ||
-    /^fe80:/.test(host);
-  if (privateHost) throw new Error("Requests to private or local addresses are blocked in test runs. Export the code to call local services.");
-}
 
 function errorMessage(err: unknown) {
   if (err instanceof Error) {
