@@ -1,10 +1,10 @@
 "use client";
 
 import { memo } from "react";
-import { Handle, Position, type NodeProps } from "@xyflow/react";
+import { Handle, Position, useConnection, type NodeProps } from "@xyflow/react";
 import { Check, Loader2, AlertCircle, Pause, MinusCircle } from "lucide-react";
 import { getComponent, categoryOf, flowOutputs, providerInfo } from "@/lib/workflow/registry";
-import { useBuilder, type AkNode } from "@/lib/builder/store";
+import { useBuilder, findCompatibleConnection, type AkNode } from "@/lib/builder/store";
 import { NodeIcon } from "../ui/node-icon";
 import { cn } from "@/lib/utils";
 
@@ -88,6 +88,19 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
   const cat = categoryOf(data.kind);
   const run = useBuilder((s) => s.runs[id]);
   const highlight = useBuilder((s) => s.highlight === id);
+  // While a connection is being dragged, work out whether it could land here.
+  const dragFrom = useConnection((c) => (c.inProgress && c.fromHandle ? `${c.fromHandle.nodeId}|${c.fromHandle.id ?? ""}|${c.fromHandle.type}` : ""));
+  let drop: { targetHandle: string | null; sourceHandle: string | null } | null = null;
+  let dropDimmed = false;
+  if (dragFrom) {
+    const [nodeId, handleId, type] = dragFrom.split("|");
+    if (nodeId !== id) {
+      const { nodes, edges } = useBuilder.getState();
+      const c = findCompatibleConnection(nodes, edges, { nodeId, handleId: handleId || null, type: type as "source" | "target" }, id);
+      if (c) drop = { targetHandle: c.target === id ? c.targetHandle : null, sourceHandle: c.source === id ? c.sourceHandle : null };
+      else dropDimmed = true;
+    }
+  }
   if (!def || !cat) return <div className="rounded-lg border border-err bg-panel p-3 text-xs text-err">Unknown component: {data.kind}</div>;
   const outs = flowOutputs(data.kind, data.config);
   const slots = def.slots ?? [];
@@ -102,6 +115,8 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
         selected ? "border-accent shadow-pop" : "border-line hover:border-line-strong",
         highlight && "ring-2 ring-warn",
         st?.ring,
+        drop && "ring-2 ring-accent/40 hover:ring-4 hover:ring-accent/70",
+        dropDimmed && "opacity-40",
       )}
       style={{ ["--node-color" as string]: color }}
     >
@@ -137,6 +152,12 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
         {st && <st.icon className={cn("mt-0.5 size-4 shrink-0", st.cls)} />}
       </div>
 
+      {drop && (
+        <div className="pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 rounded-md bg-accent px-2 py-0.5 text-[10.5px] font-semibold whitespace-nowrap text-white shadow">
+          Drop to connect
+          {drop.targetHandle && drop.targetHandle !== "in" ? ` → ${slots.find((x) => x.id === drop!.targetHandle)?.label ?? drop.targetHandle}` : ""}
+        </div>
+      )}
       {text && <p className="mx-3 mb-2.5 line-clamp-2 text-[11.5px] leading-snug text-muted">{text}</p>}
 
       {run && (run.output || run.error || run.detail) && (
@@ -166,10 +187,13 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
       {slots.length > 0 && (
         <div className="relative flex border-t border-line">
           {slots.map((slot) => (
-            <div key={slot.id} className="relative flex-1 pt-1.5 pb-2 text-center text-[10px] font-medium text-faint" title={`${slot.label}${slot.required ? " (required)" : ""}${slot.multiple ? " — accepts several" : ""}`}>
+            <div
+              key={slot.id}
+              className={cn("relative flex-1 pt-1.5 pb-2.5 text-center text-[10px] font-medium text-faint transition-colors", drop?.targetHandle === slot.id && "bg-accent-soft text-accent")}
+              title={`${slot.label}${slot.required ? " (required)" : ""}${slot.multiple ? " — accepts several" : ""}`}>
               {slot.label}
               {slot.required && <span className="text-accent">*</span>}
-              <Handle type="target" position={Position.Bottom} id={slot.id} style={{ left: "50%" }} />
+              <Handle type="target" position={Position.Bottom} id={slot.id} className="slot-handle" style={{ left: "50%" }} />
             </div>
           ))}
         </div>

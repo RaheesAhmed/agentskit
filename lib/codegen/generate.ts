@@ -1,44 +1,36 @@
-// Turns a workflow graph into a runnable Node.js (ESM) project that uses the
-// official LangChain.js, LangGraph.js, DeepAgents and MCP adapter APIs.
+// Turns a workflow graph into a runnable Node.js project (TypeScript by
+// default, or plain JavaScript) using the official LangChain.js, LangGraph.js,
+// Deep Agents and MCP adapter APIs.
 
 import { WorkflowGraph, cfg } from "../workflow/graph";
-import { getComponent, providerInfo, flowOutputs, isAgentType } from "../workflow/registry";
-import type { KeyValue, ParamDef, Project, RouteDef, RuleDef, WorkflowNode } from "../workflow/types";
+import { getComponent, flowOutputs, isAgentType } from "../workflow/registry";
+import { PACKAGE_VERSIONS, envsIn, packageOf, prebuiltTool, printExpr, providerInfo, providerKeyEnv, refsIn, type Ref } from "../workflow/catalog";
+import { migrateWorkflow } from "../workflow/migrate";
+import type { KeyValue, ParamDef, Project, RouteDef, RuleDef, UploadRef, WorkflowNode } from "../workflow/types";
 import { toCamel, toIdent } from "../utils";
+
+export type ExportLanguage = "ts" | "js";
 
 export interface GeneratedFile {
   path: string;
   content: string;
-  language: "javascript" | "json" | "markdown" | "shell";
+  language: "typescript" | "javascript" | "json" | "markdown" | "shell" | "text";
 }
 
 export interface GeneratedProject {
   files: GeneratedFile[];
   dependencies: Record<string, string>;
+  devDependencies: Record<string, string>;
   envVars: { name: string; description: string }[];
   warnings: string[];
+  language: ExportLanguage;
 }
 
-const VERSIONS: Record<string, string> = {
-  langchain: "^1.6.2",
-  "@langchain/core": "^1.3.5",
-  "@langchain/langgraph": "^1.7.1",
-  "@langchain/openai": "^1.8.1",
-  "@langchain/anthropic": "^1.6.0",
-  "@langchain/google": "^0.2.12",
-  "@langchain/groq": "^1.3.1",
-  "@langchain/mistralai": "^1.2.0",
-  "@langchain/ollama": "^1.3.0",
-  "@langchain/tavily": "^1.2.0",
-  "@langchain/mcp-adapters": "^2.0.2",
-  "@langchain/langgraph-checkpoint-postgres": "^1.1.2",
-  "@langchain/textsplitters": "^1.0.2",
-  "@langchain/classic": "^1.0.58",
-  deepagents: "^1.16.3",
-  zod: "^4.6.7",
-  pg: "^8.23.1",
-  dotenv: "^18.0.9",
-};
+export interface GenerateOptions {
+  language?: ExportLanguage;
+  /** Text of uploaded documents, keyed by upload id */
+  uploads?: Record<string, { name: string; text: string }>;
+}
 
 // ─────────────────────────── string helpers
 const str = (s: unknown) => JSON.stringify(String(s ?? ""));
@@ -53,16 +45,15 @@ function indent(code: string, n = 2) {
     .join("\n");
 }
 function zodFor(params: ParamDef[]) {
-  if (!params?.length) return "z.object({})";
-  const fields = params
-    .filter((p) => p.name)
-    .map((p) => {
-      const base = p.type === "number" ? "z.number()" : p.type === "boolean" ? "z.boolean()" : "z.string()";
-      return `  ${toIdent(p.name)}: ${base}${p.description ? `.describe(${str(p.description)})` : ""},`;
-    });
+  const list = (params ?? []).filter((p) => p.name);
+  if (!list.length) return "z.object({})";
+  const fields = list.map((p) => {
+    const base = p.type === "number" ? "z.number()" : p.type === "boolean" ? "z.boolean()" : "z.string()";
+    return `  ${toIdent(p.name)}: ${base}${p.description ? `.describe(${str(p.description)})` : ""},`;
+  });
   return `z.object({\n${fields.join("\n")}\n})`;
 }
-/** Converts "Hello {{name}}" into a JS template literal reading args.name */
+/** Converts "Hello {{name}}" into a template literal reading args.name */
 function argTemplate(s: string) {
   const escaped = tpl(s).slice(1, -1);
   return "`" + escaped.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_, k: string) => "${args." + toIdent(k) + "}") + "`";
@@ -71,6 +62,10 @@ function headerObject(headers: KeyValue[]) {
   const rows = (headers ?? []).filter((h) => h.key);
   if (!rows.length) return "{}";
   return `{\n${rows.map((h) => `  ${str(h.key)}: env(${str(h.value)}),`).join("\n")}\n}`;
+}
+function safeFileName(name: string) {
+  const base = name.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "document";
+  return /\.(txt|md|markdown|csv|json|html?|xml|ya?ml|log)$/i.test(base) ? base : `${base}.txt`;
 }
 
 class Namer {
@@ -88,14 +83,55 @@ class Namer {
     return name;
   }
 }
-const RESERVED = new Set(["tool", "z", "env", "graph", "model", "agent", "State", "START", "END", "default", "function", "class", "new", "delete", "import", "export", "return"]);
+const RESERVED = new Set(["tool", "z", "env", "graph", "model", "agent", "State", "START", "END", "default", "function", "class", "new", "delete", "import", "export", "return", "tools", "models", "agents", "memory", "knowledge"]);
+
+/** Collects import statements for one generated file. */
+class Imports {
+  private named = new Map<string, Set<string>>();
+  private defaults = new Map<string, string>();
+  private raw = new Set<string>();
+  add(from: string, name: string, alias = name) {
+    const set = this.named.get(from) ?? new Set();
+    set.add(name === alias ? name : `${name} as ${alias}`);
+    this.named.set(from, set);
+  }
+  addDefault(from: string, alias: string) {
+    this.defaults.set(from, alias);
+  }
+  addRaw(line: string) {
+    this.raw.add(line);
+  }
+  addRef(r: Ref) {
+    if (r.isDefault) this.addDefault(r.from, r.alias);
+    else this.add(r.from, r.name, r.alias);
+  }
+  toString() {
+    const out: string[] = [...this.raw];
+    const froms = new Set([...this.named.keys(), ...this.defaults.keys()]);
+    for (const from of froms) {
+      const d = this.defaults.get(from);
+      const n = this.named.get(from);
+      const parts = [d, n?.size ? `{ ${[...n].join(", ")} }` : ""].filter(Boolean).join(", ");
+      out.push(`import ${parts} from ${JSON.stringify(from)};`);
+    }
+    return out.join("\n");
+  }
+}
 
 // ─────────────────────────── generator
-export function generateProject(project: Project): GeneratedProject {
+export function generateProject(input: Project, opts: GenerateOptions = {}): GeneratedProject {
+  const ts = (opts.language ?? "ts") === "ts";
+  const ext = ts ? "ts" : "js";
+  const lang = ts ? "typescript" : "javascript";
+  /** TypeScript-only text (annotations, casts) */
+  const T = (s: string) => (ts ? s : "");
+  const project = { ...input, workflow: migrateWorkflow(input.workflow) };
   const g = new WorkflowGraph(project.workflow);
   const used = g.usedNodes();
   const nodes = project.workflow.nodes.filter((n) => used.has(n.id));
   const deps = new Set<string>(["langchain", "@langchain/core", "@langchain/langgraph", "zod", "dotenv"]);
+  const devDeps = new Set<string>(ts ? ["typescript", "tsx", "@types/node"] : []);
+  const versions: Record<string, string> = { ...PACKAGE_VERSIONS };
   const env = new Map<string, string>();
   const warnings: string[] = [];
   const vars = new Namer("camel");
@@ -106,88 +142,113 @@ export function generateProject(project: Project): GeneratedProject {
     const skip = word && toIdent(base).endsWith(word);
     return vars.get(n.id + suffix, skip ? base : base + suffix);
   };
-
   const byType = (prefix: string) => nodes.filter((n) => n.type.startsWith(prefix));
   const helpersUsed = new Set<string>();
+  const dataFiles: GeneratedFile[] = [];
+  const dataPathFor = new Map<string, string>();
 
-  // ── models.js
+  // ── models
   const models = byType("model.");
   const modelLines: string[] = [];
   for (const m of models) {
-    const provider = m.type.split(".")[1];
+    const provider = m.type.slice("model.".length);
     const info = providerInfo(provider);
     deps.add(info.pkg);
-    if (info.env) env.set(info.env, `${info.label} API key`);
-    const name = cfg<string>(m, "customModel", "") || cfg<string>(m, "model", info.models[0]);
-    const opts: string[] = [];
+    const name = cfg<string>(m, "model", info.models[0] ?? "");
+    const o: string[] = [];
+    if (provider === "custom") {
+      const keyEnv = providerKeyEnv(provider, m.data.config)!;
+      env.set(keyEnv, `API key for ${m.data.label} (${cfg(m, "baseUrl", "custom endpoint")})`);
+      o.push(`modelProvider: "openai"`, `apiKey: process.env.${keyEnv}`, `configuration: { baseURL: ${str(cfg(m, "baseUrl", ""))} }`);
+    } else {
+      for (const e of info.env) env.set(e.name, `${info.label} — ${e.label}`);
+    }
     const temp = m.data.config.temperature;
-    if (temp !== "" && temp !== undefined) opts.push(`temperature: ${Number(temp)}`);
-    const maxTokens = m.data.config.maxTokens;
-    if (maxTokens) opts.push(`maxTokens: ${Number(maxTokens)}`);
+    if (temp !== "" && temp !== undefined) o.push(`temperature: ${Number(temp)}`);
+    if (m.data.config.maxTokens) o.push(`maxTokens: ${Number(m.data.config.maxTokens)}`);
     const retries = m.data.config.maxRetries;
-    if (retries !== "" && retries !== undefined && Number(retries) !== 6) opts.push(`maxRetries: ${Number(retries)}`);
-    if (m.data.config.timeout) opts.push(`timeout: ${Number(m.data.config.timeout)}`);
-    if (provider === "ollama" && m.data.config.baseUrl) opts.push(`baseUrl: ${str(m.data.config.baseUrl)}`);
-    modelLines.push(
-      `// ${m.data.label}\nexport const ${v(m, "_model")} = await initChatModel(${str(`${provider}:${name}`)}${opts.length ? `, {\n${opts.map((o) => `  ${o},`).join("\n")}\n}` : ""});`,
-    );
+    if (retries !== "" && retries !== undefined && Number(retries) !== 6) o.push(`maxRetries: ${Number(retries)}`);
+    if (m.data.config.timeout) o.push(`timeout: ${Number(m.data.config.timeout)}`);
+    if (provider === "ollama" && m.data.config.baseUrl) o.push(`baseUrl: ${str(m.data.config.baseUrl)}`);
+    const id = provider === "custom" ? name : `${provider}:${name}`;
+    modelLines.push(`// ${m.data.label}\nexport const ${v(m, "_model")} = await initChatModel(${str(id)}${o.length ? `, {\n${o.map((x) => `  ${x},`).join("\n")}\n}` : ""});`);
   }
-  const modelsJs = `import { initChatModel } from "langchain";
+  const modelsFile = `import { initChatModel } from "langchain";
 
 // Credentials are read from environment variables by each provider package.
 ${modelLines.join("\n\n") || "// No models in this workflow."}
 `;
-
   const modelOf = (n: WorkflowNode, slot = "model"): string | undefined => {
     const m = g.slot(n.id, slot)[0];
     return m ? `models.${v(m, "_model")}` : undefined;
   };
+  const providerOfAgent = (n: WorkflowNode) => {
+    let m = g.slot(n.id, "model")[0];
+    if (!m && n.type === "agent.sub") {
+      const parent = g.consumers(n.id)[0];
+      if (parent) m = g.slot(parent.id, "model")[0];
+    }
+    return m?.type.slice("model.".length);
+  };
 
-  // ── knowledge.js (RAG)
+  // ── knowledge (RAG)
   const ragNodes = nodes.filter((n) => n.type.startsWith("rag."));
+  const kImports = new Imports();
   const kLines: string[] = [];
-  const kImports = new Set<string>();
   const docsExpr = (n: WorkflowNode): string[] => g.slot(n.id, "documents").map((d) => `...${v(d, "_docs")}`);
+  const sourcesOf = (n: WorkflowNode) => {
+    const uploads = (cfg<UploadRef[]>(n, "uploads", []) ?? []).map((u) => {
+      const content = opts.uploads?.[u.id];
+      let p = dataPathFor.get(u.id);
+      if (!p) {
+        let fname = safeFileName(u.name);
+        while (dataFiles.some((f) => f.path === `data/${fname}`)) fname = `${dataFiles.length}-${fname}`;
+        p = `data/${fname}`;
+        dataPathFor.set(u.id, p);
+        if (content) dataFiles.push({ path: p, content: content.text, language: "text" });
+        else warnings.push(`${u.name} couldn't be read from this browser's storage, so add it to ${p} yourself.`);
+      }
+      return `./${p}`;
+    });
+    return { files: [...uploads, ...(cfg<string[]>(n, "files", []) ?? []).filter(Boolean)], urls: (cfg<string[]>(n, "urls", []) ?? []).filter(Boolean) };
+  };
   if (ragNodes.length) {
-    kImports.add(`import { loadDocuments } from "./lib/helpers.js";`);
+    kImports.add(`./lib/helpers.js`, "loadDocuments");
     helpersUsed.add("loadDocuments");
   }
-  // Order: loaders → splitters (topological on documents) → embeddings → stores → pipelines
-  const ordered = topoResources(ragNodes, g);
-  for (const n of ordered) {
+  for (const n of topoResources(ragNodes, g)) {
     if (n.type === "rag.loader") {
-      kLines.push(
-        `// ${n.data.label}\nexport const ${v(n, "_docs")} = await loadDocuments({\n  files: ${JSON.stringify(cfg(n, "files", []))},\n  urls: ${JSON.stringify(cfg(n, "urls", []))},\n});`,
-      );
+      const s = sourcesOf(n);
+      kLines.push(`// ${n.data.label}\nexport const ${v(n, "_docs")} = await loadDocuments({\n  files: ${JSON.stringify(s.files)},\n  urls: ${JSON.stringify(s.urls)},\n});`);
     } else if (n.type === "rag.splitter") {
       deps.add("@langchain/textsplitters");
-      kImports.add(`import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";`);
+      kImports.add("@langchain/textsplitters", "RecursiveCharacterTextSplitter");
       kLines.push(
         `// ${n.data.label}\nexport const ${v(n, "_docs")} = await new RecursiveCharacterTextSplitter({\n  chunkSize: ${Number(cfg(n, "chunkSize", 1000))},\n  chunkOverlap: ${Number(cfg(n, "chunkOverlap", 200))},\n}).splitDocuments([${docsExpr(n).join(", ")}]);`,
       );
     } else if (n.type === "rag.embeddings") {
       deps.add("@langchain/openai");
       env.set("OPENAI_API_KEY", "OpenAI API key (embeddings)");
-      kImports.add(`import { OpenAIEmbeddings } from "@langchain/openai";`);
+      kImports.add("@langchain/openai", "OpenAIEmbeddings");
       kLines.push(`// ${n.data.label}\nexport const ${v(n, "_embeddings")} = new OpenAIEmbeddings({ model: ${str(cfg(n, "model", "text-embedding-3-small"))} });`);
     } else if (n.type === "rag.vectorstore") {
       deps.add("@langchain/classic");
-      kImports.add(`import { MemoryVectorStore } from "@langchain/classic/vectorstores/memory";`);
+      kImports.add("@langchain/classic/vectorstores/memory", "MemoryVectorStore");
       const emb = g.slot(n.id, "embeddings")[0];
-      kLines.push(
-        `// ${n.data.label}\nexport const ${v(n, "_store")} = new MemoryVectorStore(${emb ? v(emb, "_embeddings") : "undefined /* connect Embeddings */"});\nawait ${v(n, "_store")}.addDocuments([${docsExpr(n).join(", ")}]);`,
-      );
+      if (!emb) warnings.push(`${n.data.label} has no Embeddings connected.`);
+      kLines.push(`// ${n.data.label}\nexport const ${v(n, "_store")} = new MemoryVectorStore(${emb ? v(emb, "_embeddings") : "undefined as never /* connect Embeddings */"});\nawait ${v(n, "_store")}.addDocuments([${docsExpr(n).join(", ")}]);`);
     } else if (n.type === "rag.pipeline") {
       deps.add("@langchain/openai").add("@langchain/classic").add("@langchain/textsplitters");
       env.set("OPENAI_API_KEY", "OpenAI API key (embeddings)");
-      kImports.add(`import { OpenAIEmbeddings } from "@langchain/openai";`);
-      kImports.add(`import { MemoryVectorStore } from "@langchain/classic/vectorstores/memory";`);
-      kImports.add(`import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";`);
+      kImports.add("@langchain/openai", "OpenAIEmbeddings");
+      kImports.add("@langchain/classic/vectorstores/memory", "MemoryVectorStore");
+      kImports.add("@langchain/textsplitters", "RecursiveCharacterTextSplitter");
+      const s = sourcesOf(n);
       kLines.push(
         `// ${n.data.label}: load → split → embed → index
 const ${v(n, "_raw")} = await loadDocuments({
-  files: ${JSON.stringify(cfg(n, "files", []))},
-  urls: ${JSON.stringify(cfg(n, "urls", []))},
+  files: ${JSON.stringify(s.files)},
+  urls: ${JSON.stringify(s.urls)},
 });
 const ${v(n, "_chunks")} = await new RecursiveCharacterTextSplitter({
   chunkSize: ${Number(cfg(n, "chunkSize", 1000))},
@@ -198,9 +259,9 @@ await ${v(n, "_store")}.addDocuments(${v(n, "_chunks")});`,
       );
     }
   }
-  const knowledgeJs = ragNodes.length ? `${[...kImports].join("\n")}\n\n${kLines.join("\n\n")}\n` : "";
+  const knowledgeFile = ragNodes.length ? `${kImports}\n\n${kLines.join("\n\n")}\n` : "";
 
-  // ── mcp.js
+  // ── MCP
   const mcpServers = nodes.filter((n) => n.type === "mcp.server" || n.type === "skill.external");
   const serverName = (n: WorkflowNode) => {
     if (n.type === "skill.external") {
@@ -211,9 +272,10 @@ await ${v(n, "_store")}.addDocuments(${v(n, "_chunks")});`,
     return toIdent(cfg(n, "serverName", n.data.label), "server");
   };
   const mcpContextNodes = nodes.filter((n) => n.type === "mcp.resource" || n.type === "mcp.prompt");
-  let mcpJs = "";
+  let mcpFile = "";
   if (mcpServers.length) {
     deps.add("@langchain/mcp-adapters");
+    let needsEnv = false;
     const defs = mcpServers.map((s) => {
       const name = serverName(s);
       if (s.type === "skill.external") {
@@ -224,27 +286,22 @@ await ${v(n, "_store")}.addDocuments(${v(n, "_chunks")});`,
         return `    ${name}: {\n      url: ${str(url)},${tokenEnv ? `\n      headers: { Authorization: \`Bearer \${process.env.${tokenEnv}}\` },` : ""}\n    },`;
       }
       const t = cfg(s, "transport", "http");
-      if (t === "stdio") {
-        return `    ${name}: {\n      command: ${str(cfg(s, "command", "npx"))},\n      args: ${JSON.stringify(cfg(s, "args", []))},\n    },`;
-      }
+      if (t === "stdio") return `    ${name}: {\n      command: ${str(cfg(s, "command", "npx"))},\n      args: ${JSON.stringify(cfg(s, "args", []))},\n    },`;
       const headers = (cfg<KeyValue[]>(s, "headers", []) ?? []).filter((h) => h.key);
+      if (headers.length) needsEnv = true;
       headers.forEach((h) => [...String(h.value).matchAll(/\$\{([A-Z0-9_]+)\}/g)].forEach((m) => env.set(m[1], `Used in ${s.data.label} headers`)));
       return `    ${name}: {\n      url: ${str(cfg(s, "url", ""))},${t === "sse" ? `\n      transport: "sse",\n      mode: "legacy",` : ""}${headers.length ? `\n      headers: ${indent(headerObject(headers), 6).trim()},` : ""}\n    },`;
     });
-    if (mcpServers.some((s) => (cfg<KeyValue[]>(s, "headers", []) ?? []).some((h) => h.key))) helpersUsed.add("env");
-
+    if (needsEnv) helpersUsed.add("env");
     const ctxLines = mcpContextNodes.map((n) => {
       const server = g.slot(n.id, "server")[0];
       const sname = server ? serverName(server) : "missing_server";
-      if (n.type === "mcp.resource") {
-        return `  // ${n.data.label}\n  ${str(n.id)}: await readResourceText(${str(sname)}, ${str(cfg(n, "uri", ""))}),`;
-      }
+      if (n.type === "mcp.resource") return `  // ${n.data.label}\n  ${str(n.id)}: await readResourceText(${str(sname)}, ${str(cfg(n, "uri", ""))}),`;
       const args = Object.fromEntries((cfg<KeyValue[]>(n, "arguments", []) ?? []).filter((a) => a.key).map((a) => [a.key, a.value]));
       return `  // ${n.data.label}\n  ${str(n.id)}: await getPromptText(${str(sname)}, ${str(cfg(n, "promptName", ""))}, ${JSON.stringify(args)}),`;
     });
-
-    mcpJs = `import { MCPAdapter } from "@langchain/mcp-adapters";
-${helpersUsed.has("env") ? `import { env } from "./lib/helpers.js";\n` : ""}
+    mcpFile = `import { MCPAdapter } from "@langchain/mcp-adapters";
+${needsEnv ? `import { env } from "./lib/helpers.js";\n` : ""}
 // One adapter manages every MCP server in the workflow.
 // Tool names are prefixed with the server name, e.g. ${serverName(mcpServers[0])}_<tool>.
 export const mcp = new MCPAdapter({
@@ -256,7 +313,7 @@ ${defs.join("\n")}
 const allMcpTools = await mcp.listTools();
 
 /** Tools from one server, optionally limited to specific (unprefixed) names. */
-export function mcpTools(server, only = []) {
+export function mcpTools(server${T(": string")}, only${T(": string[]")} = []) {
   const prefix = \`\${server}_\`;
   return allMcpTools.filter(
     (t) => t.name.startsWith(prefix) && (only.length === 0 || only.includes(t.name.slice(prefix.length))),
@@ -265,25 +322,25 @@ export function mcpTools(server, only = []) {
 ${
   mcpContextNodes.length
     ? `
-async function readResourceText(server, uri) {
+async function readResourceText(server${T(": string")}, uri${T(": string")}) {
   const client = await mcp.getClient(server);
   if (!client) throw new Error(\`MCP server "\${server}" is not connected\`);
   const res = await client.readResource({ uri });
-  return res.contents.map((c) => c.text ?? "").join("\\n");
+  return res.contents.map((c) => ("text" in c ? c.text : "")).join("\\n");
 }
 
-async function getPromptText(server, name, args) {
+async function getPromptText(server${T(": string")}, name${T(": string")}, args${T(": Record<string, string>")}) {
   const client = await mcp.getClient(server);
   if (!client) throw new Error(\`MCP server "\${server}" is not connected\`);
   const res = await client.getPrompt({ name, arguments: args });
   return res.messages
-    .map((m) => (m.content?.type === "text" ? m.content.text : ""))
+    .map((m) => (m.content.type === "text" ? m.content.text : ""))
     .filter(Boolean)
     .join("\\n\\n");
 }
 
 /** Context fetched from MCP resources and prompts at startup. */
-export const mcpContext = {
+export const mcpContext${T(": Record<string, string>")} = {
 ${ctxLines.join("\n")}
 };
 `
@@ -291,19 +348,33 @@ ${ctxLines.join("\n")}
 }`;
   }
 
-  // ── tools.js
+  // ── tools
   const toolNodes = nodes.filter((n) => getComponent(n.type)?.provides === "tool");
-  const tImports = new Set<string>([`import { tool } from "langchain";`, `import * as z from "zod";`]);
+  const tImports = new Imports();
+  tImports.add("langchain", "tool");
+  tImports.addRaw(`import * as z from "zod";`);
   const tLines: string[] = [];
-  const pluginImports: string[] = [];
+  const toolsHelpers = new Set<string>();
   for (const t of toolNodes) {
     const name = v(t, "_tool");
     const tname = toIdent(cfg(t, "name", t.data.label));
+    if (t.type.startsWith("prebuilt.")) {
+      const spec = prebuiltTool(t.type.slice("prebuilt.".length));
+      if (!spec) continue;
+      const expr = spec.build(t.data.config);
+      for (const r of refsIn(expr)) {
+        tImports.addRef(r);
+        deps.add(packageOf(r.from));
+      }
+      spec.pkg.forEach((p) => deps.add(p));
+      for (const e of envsIn(expr)) env.set(e, spec.env.find((x) => x.name === e)?.label ?? `Used by ${spec.label}`);
+      tLines.push(`// ${t.data.label}${spec.provider ? ` — runs on ${providerInfo(spec.provider).label}'s servers` : ""}\nexport const ${name} = ${printExpr(expr, ts)};`);
+      continue;
+    }
     switch (t.type) {
       case "tool.custom": {
-        const mode = cfg(t, "mode", "template");
         const body =
-          mode === "code"
+          cfg(t, "mode", "template") === "code"
             ? `async (args) => {\n${indent(cfg<string>(t, "code", "return null;"), 4)}\n  }`
             : `async (args) => ${argTemplate(cfg(t, "template", ""))}`;
         tLines.push(
@@ -312,58 +383,51 @@ ${ctxLines.join("\n")}
         break;
       }
       case "tool.http": {
-        helpersUsed.add("fillUrl").add("readResponse");
-        if ((cfg<KeyValue[]>(t, "headers", []) ?? []).some((h) => h.key)) helpersUsed.add("env");
+        toolsHelpers.add("fillUrl").add("readResponse");
+        const headers = cfg<KeyValue[]>(t, "headers", []) ?? [];
+        if (headers.some((h) => h.key)) toolsHelpers.add("env");
         const method = cfg(t, "method", "GET");
         const hasBody = ["POST", "PUT", "PATCH"].includes(method) && cfg(t, "body", "");
         tLines.push(
-          `// ${t.data.label}\nexport const ${name} = tool(\n  async (args) => {\n    const res = await fetch(fillUrl(${str(cfg(t, "url", ""))}, args), {\n      method: ${str(method)},\n      headers: ${indent(headerObject(cfg<KeyValue[]>(t, "headers", [])), 6).trim()},${hasBody ? `\n      body: ${argTemplate(cfg(t, "body", ""))},` : ""}\n    });\n    return readResponse(res);\n  },\n  {\n    name: ${str(tname)},\n    description: ${str(cfg(t, "description", ""))},\n    schema: ${indent(zodFor(cfg<ParamDef[]>(t, "params", [])), 4).trim()},\n  },\n);`,
+          `// ${t.data.label}\nexport const ${name} = tool(\n  async (args) => {\n    const res = await fetch(fillUrl(${str(cfg(t, "url", ""))}, args), {\n      method: ${str(method)},\n      headers: ${indent(headerObject(headers), 6).trim()},${hasBody ? `\n      body: ${argTemplate(cfg(t, "body", ""))},` : ""}\n    });\n    return readResponse(res);\n  },\n  {\n    name: ${str(tname)},\n    description: ${str(cfg(t, "description", ""))},\n    schema: ${indent(zodFor(cfg<ParamDef[]>(t, "params", [])), 4).trim()},\n  },\n);`,
         );
-        (cfg<KeyValue[]>(t, "headers", []) ?? []).forEach((h) =>
-          [...String(h.value).matchAll(/\$\{([A-Z0-9_]+)\}/g)].forEach((m) => env.set(m[1], `Used by ${t.data.label}`)),
-        );
+        headers.forEach((h) => [...String(h.value).matchAll(/\$\{([A-Z0-9_]+)\}/g)].forEach((m) => env.set(m[1], `Used by ${t.data.label}`)));
         break;
       }
       case "tool.api": {
-        helpersUsed.add("readResponse");
+        toolsHelpers.add("readResponse");
         const authEnv = cfg<string>(t, "authEnv", "");
         if (authEnv) env.set(authEnv, `Credential for ${t.data.label}`);
         const allowWrite = !!t.data.config.allowWrite;
         const prefix = cfg<string>(t, "authPrefix", "");
         tLines.push(
-          `// ${t.data.label}\nexport const ${name} = tool(\n  async ({ method, path, body }) => {\n    const headers = { "Content-Type": "application/json" };${authEnv ? `\n    if (process.env.${authEnv}) headers[${str(cfg(t, "authHeader", "Authorization"))}] = ${prefix ? `\`${prefix} \${process.env.${authEnv}}\`` : `process.env.${authEnv}`};` : ""}\n    const res = await fetch(new URL(path, ${str(cfg(t, "baseUrl", ""))}), {\n      method,\n      headers,\n      body: method === "GET" ? undefined : body,\n    });\n    return readResponse(res);\n  },\n  {\n    name: ${str(tname)},\n    description: ${str(cfg(t, "description", ""))},\n    schema: z.object({\n      method: z.enum(${JSON.stringify(allowWrite ? ["GET", "POST", "PUT", "PATCH", "DELETE"] : ["GET"])}),\n      path: z.string().describe("Path relative to the base URL, including any query string"),\n      body: z.string().optional().describe("JSON request body"),\n    }),\n  },\n);`,
+          `// ${t.data.label}\nexport const ${name} = tool(\n  async ({ method, path, body }) => {\n    const headers${T(": Record<string, string>")} = { "Content-Type": "application/json" };${authEnv ? `\n    if (process.env.${authEnv}) headers[${str(cfg(t, "authHeader", "Authorization"))}] = ${prefix ? `\`${prefix} \${process.env.${authEnv}}\`` : `process.env.${authEnv}`};` : ""}\n    const res = await fetch(new URL(path, ${str(cfg(t, "baseUrl", ""))}), {\n      method,\n      headers,\n      body: method === "GET" ? undefined : body,\n    });\n    return readResponse(res);\n  },\n  {\n    name: ${str(tname)},\n    description: ${str(cfg(t, "description", ""))},\n    schema: z.object({\n      method: z.enum(${JSON.stringify(allowWrite ? ["GET", "POST", "PUT", "PATCH", "DELETE"] : ["GET"])}),\n      path: z.string().describe("Path relative to the base URL, including any query string"),\n      body: z.string().optional().describe("JSON request body"),\n    }),\n  },\n);`,
         );
-        break;
-      }
-      case "tool.webSearch": {
-        deps.add("@langchain/tavily");
-        env.set("TAVILY_API_KEY", "Tavily API key for web search");
-        tImports.add(`import { TavilySearch } from "@langchain/tavily";`);
-        const opts = [`maxResults: ${Number(cfg(t, "maxResults", 5))}`, `topic: ${str(cfg(t, "topic", "general"))}`];
-        if (t.data.config.includeAnswer) opts.push("includeAnswer: true");
-        tLines.push(`// ${t.data.label}\nexport const ${name} = new TavilySearch({ ${opts.join(", ")} });`);
         break;
       }
       case "tool.database": {
         deps.add("pg");
+        if (ts) devDeps.add("@types/pg");
         const connEnv = cfg<string>(t, "connectionEnv", "DATABASE_URL");
         env.set(connEnv, "Postgres connection string");
-        tImports.add(`import pg from "pg";`);
+        tImports.addDefault("pg", "pg");
         const readOnly = t.data.config.readOnly !== false;
         tLines.push(
-          `// ${t.data.label}\nconst ${name}Pool = new pg.Pool({ connectionString: process.env.${connEnv} });\nexport const ${name} = tool(\n  async ({ sql }) => {\n    const client = await ${name}Pool.connect();\n    try {${readOnly ? `\n      // Read-only: the transaction rejects any write.\n      await client.query("BEGIN READ ONLY");` : ""}\n      const result = await client.query(sql);${readOnly ? `\n      await client.query("ROLLBACK");` : ""}\n      return JSON.stringify(result.rows.slice(0, ${Number(cfg(t, "rowLimit", 100))}));\n    } catch (err) {${readOnly ? `\n      await client.query("ROLLBACK").catch(() => {});` : ""}\n      return \`SQL error: \${err.message}\`;\n    } finally {\n      client.release();\n    }\n  },\n  {\n    name: ${str(tname)},\n    description: ${str(cfg(t, "description", ""))},\n    schema: z.object({ sql: z.string().describe("A single PostgreSQL statement") }),\n  },\n);`,
+          `// ${t.data.label}\nexport const ${name}Pool = new pg.Pool({ connectionString: process.env.${connEnv} });\nexport const ${name} = tool(\n  async ({ sql }) => {\n    const client = await ${name}Pool.connect();\n    try {${readOnly ? `\n      // Read-only: the transaction rejects any write.\n      await client.query("BEGIN READ ONLY");` : ""}\n      const result = await client.query(sql);${readOnly ? `\n      await client.query("ROLLBACK");` : ""}\n      return JSON.stringify(result.rows.slice(0, ${Number(cfg(t, "rowLimit", 100))}));\n    } catch (err) {${readOnly ? `\n      await client.query("ROLLBACK").catch(() => {});` : ""}\n      return \`SQL error: \${err instanceof Error ? err.message : String(err)}\`;\n    } finally {\n      client.release();\n    }\n  },\n  {\n    name: ${str(tname)},\n    description: ${str(cfg(t, "description", ""))},\n    schema: z.object({ sql: z.string().describe("A single PostgreSQL statement") }),\n  },\n);`,
         );
         break;
       }
       case "tool.files": {
-        helpersUsed.add("safePath");
-        tImports.add(`import { readFile, writeFile, readdir, mkdir } from "node:fs/promises";`);
-        tImports.add(`import path from "node:path";`);
-        const root = str(cfg(t, "rootDir", "./workspace"));
+        toolsHelpers.add("safePath");
+        tImports.add("node:fs/promises", "readFile");
+        tImports.add("node:fs/promises", "writeFile");
+        tImports.add("node:fs/promises", "readdir");
+        tImports.add("node:fs/promises", "mkdir");
+        tImports.addDefault("node:path", "path");
         const allowWrite = t.data.config.allowWrite !== false;
         tLines.push(
           `// ${t.data.label} — every path is resolved inside ${cfg(t, "rootDir", "./workspace")}
-const ${name}Root = path.resolve(${root});
+const ${name}Root = path.resolve(${str(cfg(t, "rootDir", "./workspace"))});
 await mkdir(${name}Root, { recursive: true });
 export const ${name} = [
   tool(async ({ file }) => readFile(safePath(${name}Root, file), "utf8"), {
@@ -371,11 +435,17 @@ export const ${name} = [
     description: "Read a text file from the workspace.",
     schema: z.object({ file: z.string().describe("Relative path") }),
   }),
-  tool(async ({ dir = "." }) => (await readdir(safePath(${name}Root, dir), { withFileTypes: true })).map((d) => (d.isDirectory() ? d.name + "/" : d.name)).join("\\n"), {
-    name: "list_files",
-    description: "List files in a workspace directory.",
-    schema: z.object({ dir: z.string().optional() }),
-  }),${
+  tool(
+    async ({ dir }) =>
+      (await readdir(safePath(${name}Root, dir ?? "."), { withFileTypes: true }))
+        .map((d) => (d.isDirectory() ? d.name + "/" : d.name))
+        .join("\\n"),
+    {
+      name: "list_files",
+      description: "List files in a workspace directory.",
+      schema: z.object({ dir: z.string().optional() }),
+    },
+  ),${
     allowWrite
       ? `
   tool(
@@ -404,7 +474,7 @@ export const ${name} = [
           warnings.push(`${t.data.label} has no vector store and was skipped.`);
           continue;
         }
-        tImports.add(`import * as knowledge from "./knowledge.js";`);
+        tImports.addRaw(`import * as knowledge from "./knowledge.js";`);
         tLines.push(
           `// ${t.data.label}\nexport const ${name} = tool(\n  async ({ query }) => {\n    const docs = await knowledge.${v(store, "_store")}.similaritySearch(query, ${Number(cfg(t, "k", 4))});\n    return docs.map((d) => \`[\${d.metadata.source ?? "doc"}]\\n\${d.pageContent}\`).join("\\n\\n---\\n\\n");\n  },\n  {\n    name: ${str(tname)},\n    description: ${str(cfg(t, "description", ""))},\n    schema: z.object({ query: z.string().describe("What to search for") }),\n  },\n);`,
         );
@@ -416,7 +486,7 @@ export const ${name} = [
           warnings.push(`${t.data.label} has no MCP server and was skipped.`);
           continue;
         }
-        tImports.add(`import { mcpTools } from "./mcp.js";`);
+        tImports.add("./mcp.js", "mcpTools");
         tLines.push(`// ${t.data.label}\nexport const ${name} = mcpTools(${str(serverName(server))}, ${JSON.stringify(cfg(t, "tools", []))});`);
         break;
       }
@@ -427,11 +497,11 @@ export const ${name} = [
           continue;
         }
         const ver = cfg<string>(t, "version", "latest");
-        VERSIONS[pkg] = ver === "latest" ? "latest" : ver;
+        versions[pkg] = ver || "latest";
         deps.add(pkg);
         const ns = vars.get(`${t.id}_ns`, `${pkg}_plugin`);
-        pluginImports.push(`import * as ${ns} from ${str(pkg)};`);
-        tLines.push(`// ${t.data.label} (from ${pkg})\nexport const ${name} = [${ns}[${str(cfg(t, "exportName", "default"))}]].flat();`);
+        tImports.addRaw(`import * as ${ns} from ${str(pkg)};`);
+        tLines.push(`// ${t.data.label} (from ${pkg})\nexport const ${name} = [${ns}[${str(cfg(t, "exportName", "default"))}${T(" as keyof typeof " + ns)}]].flat();`);
         break;
       }
       case "tool.python":
@@ -440,16 +510,25 @@ export const ${name} = [
         continue;
     }
   }
-  for (const p of pluginImports) tImports.add(p);
-  const toolsHelpers = [...helpersUsed].filter((h) => ["fillUrl", "env", "readResponse", "safePath"].includes(h));
-  if (toolsHelpers.length) tImports.add(`import { ${toolsHelpers.join(", ")} } from "./lib/helpers.js";`);
-  const toolsJs = toolNodes.length ? `${[...tImports].join("\n")}\n\n${tLines.join("\n\n")}\n` : "";
+  if (toolsHelpers.size) {
+    [...toolsHelpers].forEach((h) => {
+      helpersUsed.add(h);
+      tImports.add("./lib/helpers.js", h);
+    });
+  }
+  const toolsFile = toolNodes.length ? `${tImports}\n\n${tLines.join("\n\n")}\n` : "";
 
   const isArrayTool = (t: WorkflowNode) => ["tool.files", "mcp.tool", "skill.plugin"].includes(t.type);
   const toolRefs = (n: WorkflowNode) => {
     const refs: string[] = [];
+    const prov = providerOfAgent(n);
     for (const t of g.slot(n.id, "tools")) {
       if (t.type === "tool.python") continue;
+      const spec = t.type.startsWith("prebuilt.") ? prebuiltTool(t.type.slice(9)) : undefined;
+      if (spec?.provider && prov && spec.provider !== prov) {
+        warnings.push(`${t.data.label} only works with ${providerInfo(spec.provider).label} models, so it was not attached to ${n.data.label}.`);
+        continue;
+      }
       refs.push(isArrayTool(t) ? `...tools.${v(t, "_tool")}` : `tools.${v(t, "_tool")}`);
     }
     for (const s of g.slot(n.id, "mcp")) {
@@ -459,9 +538,9 @@ export const ${name} = [
     return refs;
   };
 
-  // ── memory.js
+  // ── memory
   const memNodes = nodes.filter((n) => n.type.startsWith("memory."));
-  const memImports = new Set<string>();
+  const memImports = new Imports();
   const memLines: string[] = [];
   let checkpointer: string | undefined;
   let store: string | undefined;
@@ -470,113 +549,94 @@ export const ${name} = [
     deps.add("@langchain/langgraph-checkpoint-postgres");
     const e = cfg<string>(persistent, "connectionEnv", "DATABASE_URL");
     env.set(e, "Postgres connection string for checkpoints");
-    memImports.add(`import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";`);
-    memLines.push(`// ${persistent.data.label}: durable checkpoints in Postgres\nexport const checkpointer = PostgresSaver.fromConnString(process.env.${e});\nawait checkpointer.setup();`);
+    memImports.add("@langchain/langgraph-checkpoint-postgres", "PostgresSaver");
+    memLines.push(`// ${persistent.data.label}: durable checkpoints in Postgres\nexport const checkpointer = PostgresSaver.fromConnString(process.env.${e}${T("!")});\nawait checkpointer.setup();`);
     checkpointer = "memory.checkpointer";
   } else if (memNodes.some((n) => ["memory.conversation", "memory.checkpoint", "memory.shortTerm"].includes(n.type))) {
-    memImports.add(`import { MemorySaver } from "@langchain/langgraph";`);
+    memImports.add("@langchain/langgraph", "MemorySaver");
     memLines.push(`// Conversation / checkpoint memory (in-process). Swap for PostgresSaver in production.\nexport const checkpointer = new MemorySaver();`);
     checkpointer = "memory.checkpointer";
   }
   const longTerm = memNodes.find((n) => n.type === "memory.longTerm");
   if (longTerm) {
-    memImports.add(`import { InMemoryStore } from "@langchain/langgraph";`);
+    memImports.add("@langchain/langgraph", "InMemoryStore");
     memLines.push(`// ${longTerm.data.label}: cross-thread store (namespace "${cfg(longTerm, "namespace", "memories")}")\nexport const store = new InMemoryStore();\nexport const STORE_NAMESPACE = ${str(cfg(longTerm, "namespace", "memories"))};`);
     store = "memory.store";
   }
   const conv = memNodes.find((n) => n.type === "memory.conversation");
   memLines.push(`export const DEFAULT_THREAD_ID = ${str(conv ? cfg(conv, "threadId", "default") : "default")};`);
-  const memoryJs = `${[...memImports].join("\n")}\n\n${memLines.join("\n\n")}\n`;
+  const memoryFile = `${memImports}\n\n${memLines.join("\n\n")}\n`;
 
-  // ── agents.js
-  const aImports = new Set<string>();
+  // ── agents
+  const aImports = new Imports();
   const aLines: string[] = [];
   const subAgentNodes = nodes.filter((n) => n.type === "agent.sub");
   const agentNodes = nodes.filter((n) => isAgentType(n.type));
-  const needs = { tools: false, mcp: false, models: false, memory: false, mcpContext: false, z: false, tool: false };
+  const needs = { tools: false, mcp: false, models: false, memory: false, mcpContext: false };
+  const noteRefs = (refs: string[]) => {
+    if (refs.some((r) => r.includes("tools."))) needs.tools = true;
+    if (refs.some((r) => r.includes("mcpTools"))) needs.mcp = true;
+  };
 
-  const promptOf = (n: WorkflowNode, opts: { inlineSkills: boolean }) => {
+  const promptOf = (n: WorkflowNode, o: { inlineSkills: boolean }) => {
     const base = cfg<string>(n, "systemPrompt", "");
     const extras: string[] = [];
+    const dyn: string[] = [];
     for (const s of g.slot(n.id, "skills")) {
-      if (s.type === "skill.add" && opts.inlineSkills) {
+      if (s.type === "skill.add" && o.inlineSkills) {
         extras.push(`\n\n## Skill: ${cfg(s, "name", "")}\nUse when: ${cfg(s, "description", "")}\n\n${cfg(s, "instructions", "")}`);
       } else if (s.type === "mcp.resource" || s.type === "mcp.prompt") {
         needs.mcpContext = true;
-        extras.push(`\${"\\n\\n"}\${mcpContext[${str(s.id)}]}`);
+        dyn.push(`\\n\\n\${mcpContext[${str(s.id)}]}`);
       }
     }
-    const literal = tpl(base + extras.filter((e) => !e.startsWith("${")).join(""));
-    const dyn = extras.filter((e) => e.startsWith("${"));
+    const literal = tpl(base + extras.join(""));
     return dyn.length ? literal.slice(0, -1) + dyn.join("") + "`" : literal;
   };
 
   const middlewareFor = (n: WorkflowNode) => {
     const mw: string[] = [];
     if (n.type === "agent.toolCalling" && n.data.config.toolCallLimit) {
-      aImports.add("toolCallLimitMiddleware");
+      aImports.add("langchain", "toolCallLimitMiddleware");
       mw.push(`toolCallLimitMiddleware({ runLimit: ${Number(n.data.config.toolCallLimit)} })`);
     }
     const st = g.slot(n.id, "memory").find((m) => m.type === "memory.shortTerm");
     if (st) {
-      aImports.add("summarizationMiddleware");
-      const summarizer = modelOf(st) ?? modelOf(n);
-      mw.push(
-        `summarizationMiddleware({\n  model: ${summarizer},\n  trigger: { tokens: ${Number(cfg(st, "triggerTokens", 4000))} },\n  keep: { messages: ${Number(cfg(st, "keepMessages", 20))} },\n})`,
-      );
+      aImports.add("langchain", "summarizationMiddleware");
+      mw.push(`summarizationMiddleware({\n  model: ${modelOf(st) ?? modelOf(n)},\n  trigger: { tokens: ${Number(cfg(st, "triggerTokens", 4000))} },\n  keep: { messages: ${Number(cfg(st, "keepMessages", 20))} },\n})`);
     }
     return mw;
   };
-
   const usesStore = (n: WorkflowNode) => g.slot(n.id, "memory").some((m) => m.type === "memory.longTerm");
-
-  // Sub-agents (as createAgent instances; DeepAgents use the SubAgent spec instead)
-  const subParentModel = (s: WorkflowNode) => {
-    const own = modelOf(s);
-    if (own) return own;
-    const parent = g.consumers(s.id)[0];
-    return parent ? modelOf(parent) : undefined;
-  };
+  const subParentModel = (s: WorkflowNode) => modelOf(s) ?? (g.consumers(s.id)[0] ? modelOf(g.consumers(s.id)[0]) : undefined);
   const subNeedsInstance = subAgentNodes.filter((s) => g.consumers(s.id).some((c) => c.type !== "agent.deep"));
+  const missingModel = "undefined as never /* connect a model */";
+
   for (const s of subNeedsInstance) {
-    aImports.add("createAgent");
+    aImports.add("langchain", "createAgent");
     const refs = toolRefs(s);
-    if (refs.some((r) => r.includes("tools."))) needs.tools = true;
-    if (refs.some((r) => r.includes("mcpTools"))) needs.mcp = true;
+    noteRefs(refs);
     needs.models = true;
     aLines.push(
-      `// Sub-agent: ${s.data.label}\nexport const ${v(s, "_agent")} = createAgent({\n  name: ${str(toIdent(cfg(s, "name", s.data.label)))},\n  model: ${subParentModel(s) ?? "undefined /* connect a model */"},\n  tools: [${refs.join(", ")}],\n  systemPrompt: ${promptOf(s, { inlineSkills: true })},\n});`,
+      `// Sub-agent: ${s.data.label}\nexport const ${v(s, "_agent")} = createAgent({\n  name: ${str(toIdent(cfg(s, "name", s.data.label)))},\n  model: ${subParentModel(s) ?? missingModel},\n  tools: [${refs.join(", ")}],\n  systemPrompt: ${promptOf(s, { inlineSkills: true })},\n});`,
     );
   }
 
+  let deepImports = false;
+  let fsBackend = false;
   for (const a of agentNodes) {
     const model = modelOf(a);
     if (model) needs.models = true;
     const refs = toolRefs(a);
-    if (refs.some((r) => r.includes("tools."))) needs.tools = true;
-    if (refs.some((r) => r.includes("mcpTools"))) needs.mcp = true;
+    noteRefs(refs);
     const name = toIdent(cfg(a, "name", a.data.label));
     const varName = v(a, "_agent");
-
-    if (a.type === "agent.supervisor") {
-      aImports.add("createAgent").add("tool");
-      needs.z = true;
-      const subs = g.slot(a.id, "agents").filter((s) => s.type === "agent.sub");
-      const delegateTools = subs.map((s) => {
-        const sname = toIdent(cfg(s, "name", s.data.label));
-        return `tool(\n    async ({ task }) => {\n      const result = await ${v(s, "_agent")}.invoke({ messages: [{ role: "user", content: task }] });\n      return result.messages.at(-1)?.text ?? "";\n    },\n    {\n      name: ${str(`ask_${sname}`)},\n      description: ${str(cfg(s, "description", ""))},\n      schema: z.object({ task: z.string().describe("A complete, self-contained instruction for this specialist") }),\n    },\n  )`;
-      });
-      const mw = middlewareFor(a);
-      aLines.push(
-        `// ${a.data.label}: delegates to sub-agents exposed as tools\nexport const ${varName} = createAgent({\n  name: ${str(name)},\n  model: ${model ?? "undefined /* connect a model */"},\n  tools: [\n    ${[...refs, ...delegateTools].join(",\n    ")}\n  ],\n  systemPrompt: ${promptOf(a, { inlineSkills: true })},${mw.length ? `\n  middleware: [${mw.map((m) => indent(m, 4).trim()).join(", ")}],` : ""}${usesStore(a) && store ? `\n  store: ${store},` : ""}\n});`,
-      );
-      if (usesStore(a)) needs.memory = true;
-    } else if (a.type === "agent.multi") {
-      // implemented as a graph node; members are sub-agent instances
-      continue;
-    } else if (a.type === "agent.deep") {
+    if (a.type === "agent.multi") continue;
+    if (a.type === "agent.deep") {
       deps.add("deepagents");
+      deepImports = true;
       const disk = cfg(a, "backend", "state") === "disk";
+      if (disk) fsBackend = true;
       const subs = g.slot(a.id, "agents").filter((s) => s.type === "agent.sub");
       const skillNodes = g.slot(a.id, "skills");
       const skillPaths: string[] = [];
@@ -586,49 +646,62 @@ export const ${name} = [
       }
       const subSpecs = subs.map((s) => {
         const srefs = toolRefs(s);
-        if (srefs.some((r) => r.includes("tools."))) needs.tools = true;
-        if (srefs.some((r) => r.includes("mcpTools"))) needs.mcp = true;
+        noteRefs(srefs);
         const m = modelOf(s);
         return `{\n      name: ${str(cfg(s, "name", s.data.label))},\n      description: ${str(cfg(s, "description", ""))},\n      systemPrompt: ${indent(promptOf(s, { inlineSkills: true }), 6).trim()},\n      tools: [${srefs.join(", ")}],${m ? `\n      model: ${m},` : ""}\n    }`;
       });
-      const importsDeep = ["createDeepAgent"];
-      if (disk) importsDeep.push("FilesystemBackend");
-      aLines.unshift(`import { ${importsDeep.join(", ")} } from "deepagents";`);
       aLines.push(
-        `// ${a.data.label}: planning, virtual filesystem, sub-agents${skillPaths.length ? " and skills" : ""}\nexport const ${varName} = createDeepAgent({\n  name: ${str(name)},\n  model: ${model ?? "undefined /* connect a model */"},\n  systemPrompt: ${promptOf(a, { inlineSkills: !disk })},\n  tools: [${refs.join(", ")}],${subSpecs.length ? `\n  subagents: [\n    ${subSpecs.join(",\n    ")},\n  ],` : ""}${disk ? `\n  backend: new FilesystemBackend({ rootDir: ${str(cfg(a, "rootDir", "./workspace"))}, virtualMode: true }),` : ""}${skillPaths.length ? `\n  skills: ${JSON.stringify(skillPaths)},` : ""}\n});`,
+        `// ${a.data.label}: planning, virtual filesystem, sub-agents${skillPaths.length ? " and skills" : ""}\nexport const ${varName} = createDeepAgent({\n  name: ${str(name)},\n  model: ${model ?? missingModel},\n  systemPrompt: ${promptOf(a, { inlineSkills: !disk })},\n  tools: [${refs.join(", ")}],${subSpecs.length ? `\n  subagents: [\n    ${subSpecs.join(",\n    ")},\n  ],` : ""}${disk ? `\n  backend: new FilesystemBackend({ rootDir: ${str(cfg(a, "rootDir", "./workspace"))}, virtualMode: true }),` : ""}${skillPaths.length ? `\n  skills: ${JSON.stringify(skillPaths)},` : ""}\n});`,
       );
-    } else {
-      aImports.add("createAgent");
-      const mw = middlewareFor(a);
-      aLines.push(
-        `// ${a.data.label}\nexport const ${varName} = createAgent({\n  name: ${str(name)},\n  model: ${model ?? "undefined /* connect a model */"},\n  tools: [${refs.join(", ")}],\n  systemPrompt: ${promptOf(a, { inlineSkills: true })},${mw.length ? `\n  middleware: [\n    ${mw.map((m) => indent(m, 4).trim()).join(",\n    ")},\n  ],` : ""}${usesStore(a) && store ? `\n  store: ${store},` : ""}\n});`,
-      );
-      if (usesStore(a)) needs.memory = true;
+      continue;
     }
+    aImports.add("langchain", "createAgent");
+    const mw = middlewareFor(a);
+    let toolList = refs;
+    if (a.type === "agent.supervisor") {
+      aImports.add("langchain", "tool");
+      aImports.addRaw(`import * as z from "zod";`);
+      const subs = g.slot(a.id, "agents").filter((s) => s.type === "agent.sub");
+      const delegates = subs.map((s) => {
+        const sname = toIdent(cfg(s, "name", s.data.label));
+        const dv = vars.get(`${s.id}_ask`, `ask_${sname}`);
+        aLines.push(
+          `// Delegation tool: lets ${a.data.label} hand work to ${s.data.label}\nexport const ${dv} = tool(\n  async ({ task }) => {\n    const result = await ${v(s, "_agent")}.invoke({ messages: [{ role: "user", content: task }] });\n    return result.messages.at(-1)?.text ?? "";\n  },\n  {\n    name: ${str(`ask_${sname}`)},\n    description: ${str(cfg(s, "description", ""))},\n    schema: z.object({ task: z.string().describe("A complete, self-contained instruction for this specialist") }),\n  },\n);`,
+        );
+        return dv;
+      });
+      toolList = [...refs, ...delegates];
+    }
+    if (usesStore(a) && store) needs.memory = true;
+    aLines.push(
+      `// ${a.data.label}${a.type === "agent.supervisor" ? ": delegates to sub-agents exposed as tools" : ""}\nexport const ${varName} = createAgent({\n  name: ${str(name)},\n  model: ${model ?? missingModel},\n  tools: [${toolList.length > 1 || toolList.some((t) => t.includes("\n")) ? `\n    ${toolList.join(",\n    ")},\n  ` : toolList.join("")}],\n  systemPrompt: ${promptOf(a, { inlineSkills: true })},${mw.length ? `\n  middleware: [\n    ${mw.map((m) => indent(m, 4).trim()).join(",\n    ")},\n  ],` : ""}${usesStore(a) && store ? `\n  store: ${store},` : ""}\n});`,
+    );
   }
+  if (deepImports) {
+    aImports.add("deepagents", "createDeepAgent");
+    if (fsBackend) aImports.add("deepagents", "FilesystemBackend");
+  }
+  if (needs.models) aImports.addRaw(`import * as models from "./models.js";`);
+  if (needs.tools) aImports.addRaw(`import * as tools from "./tools.js";`);
+  if (needs.mcp) aImports.add("./mcp.js", "mcpTools");
+  if (needs.mcpContext) aImports.add("./mcp.js", "mcpContext");
+  if (needs.memory) aImports.addRaw(`import * as memory from "./memory.js";`);
+  const agentsFile = `${aImports}\n\n${aLines.join("\n\n")}\n`;
 
-  const agentsHeader: string[] = [];
-  const lcImports = [...aImports].filter((i) => ["createAgent", "tool", "toolCallLimitMiddleware", "summarizationMiddleware"].includes(i));
-  if (lcImports.length) agentsHeader.push(`import { ${lcImports.join(", ")} } from "langchain";`);
-  if (needs.z) agentsHeader.push(`import * as z from "zod";`);
-  if (needs.models) agentsHeader.push(`import * as models from "./models.js";`);
-  if (needs.tools) agentsHeader.push(`import * as tools from "./tools.js";`);
-  if (needs.mcp || needs.mcpContext) agentsHeader.push(`import { ${[needs.mcp && "mcpTools", needs.mcpContext && "mcpContext"].filter(Boolean).join(", ")} } from "./mcp.js";`);
-  if (needs.memory) agentsHeader.push(`import * as memory from "./memory.js";`);
-  const deepImport = aLines.filter((l) => l.startsWith("import "));
-  const agentBody = aLines.filter((l) => !l.startsWith("import "));
-  const agentsJs = `${[...agentsHeader, ...deepImport].join("\n")}\n\n${agentBody.join("\n\n")}\n`;
-
-  // ── graph.js
+  // ── graph
   const flow = g.flowNodes().filter((n) => used.has(n.id));
-  const gName = (n: WorkflowNode) => graphNames.get(n.id, n.type === "logic.input" ? "input" : n.type === "logic.output" ? n.data.label || "output" : cfg<string>(n, "name", "") || n.data.label);
+  const gName = (n: WorkflowNode) =>
+    graphNames.get(n.id, n.type === "logic.input" ? "input" : n.type === "logic.output" ? n.data.label || "output" : cfg<string>(n, "name", "") || n.data.label);
   flow.forEach(gName);
-  const gImports = new Set(["StateGraph", "StateSchema", "MessagesValue", "ReducedValue", "START", "END"]);
+  const gImports = new Imports();
+  ["StateGraph", "StateSchema", "MessagesValue", "ReducedValue", "START", "END"].forEach((x) => gImports.add("@langchain/langgraph", x));
+  if (ts) gImports.add("@langchain/langgraph", "type GraphNode");
+  gImports.addRaw(`import * as z from "zod";`);
   const nodeFns: string[] = [];
   const builder: string[] = [];
-  let usesLastText = false;
-  let usesMatches = false;
+  const graphHelpers = new Set<string>();
   let usesModels = false;
+  const N = (fn: string) => `const ${fn}${T(": GraphNode<typeof State>")} =`;
 
   for (const n of flow) {
     const id = gName(n);
@@ -637,35 +710,37 @@ export const ${name} = [
       case "logic.input":
       case "logic.output":
       case "logic.parallel":
-        nodeFns.push(`// ${n.data.label}\nconst ${fn} = async () => ({});`);
+        nodeFns.push(`// ${n.data.label}\n${N(fn)} async () => ({});`);
         break;
       case "agent.multi": {
         usesModels = true;
         const members = g.slot(n.id, "agents").filter((s) => s.type === "agent.sub");
-        const list = members.map((m) => `{ name: ${str(cfg(m, "name", m.data.label))}, agent: agents.${v(m, "_agent")} }`);
+        const list = members.map((m) => `{ name: ${str(cfg(m, "name", m.data.label))}, agent: agents.${v(m, "_agent")}${T(" as unknown as AgentLike")} }`);
         const sequential = cfg(n, "mode", "parallel") === "sequential";
+        if (ts) {
+          gImports.add("@langchain/core/messages", "type BaseMessage");
+          gImports.add("@langchain/core/messages", "type BaseMessageLike");
+        }
         nodeFns.push(
-          `// ${n.data.label}: runs every member, then synthesises\nconst ${toCamel(id)}Members = [\n  ${list.join(",\n  ")}\n];\nconst ${fn} = async (state) => {\n${
+          `${ts && !nodeFns.some((f) => f.includes("type AgentLike")) ? `type AgentLike = { invoke: (input: { messages: BaseMessageLike[] }) => Promise<{ messages: BaseMessage[] }> };\n\n` : ""}// ${n.data.label}: runs every member, then synthesises\nconst ${toCamel(id)}Members = [\n  ${list.join(",\n  ")}\n];\n${N(fn)} async (state) => {\n${
             sequential
-              ? `  const findings = [];\n  let messages = state.messages;\n  for (const { name, agent } of ${toCamel(id)}Members) {\n    const result = await agent.invoke({ messages });\n    const answer = result.messages.at(-1);\n    findings.push({ name, text: answer?.text ?? "" });\n    messages = [...messages, answer];\n  }`
+              ? `  const findings${T(": { name: string; text: string }[]")} = [];\n  let messages${T(": BaseMessageLike[]")} = [...state.messages];\n  for (const { name, agent } of ${toCamel(id)}Members) {\n    const result = await agent.invoke({ messages });\n    const answer = result.messages[result.messages.length - 1];\n    findings.push({ name, text: answer?.text ?? "" });\n    messages = [...messages, answer];\n  }`
               : `  const findings = await Promise.all(\n    ${toCamel(id)}Members.map(async ({ name, agent }) => {\n      const result = await agent.invoke({ messages: state.messages });\n      return { name, text: result.messages.at(-1)?.text ?? "" };\n    }),\n  );`
-          }\n  const summary = await ${modelOf(n) ?? "undefined"}.invoke([\n    { role: "system", content: ${tpl(cfg(n, "synthesisPrompt", ""))} },\n    ...state.messages,\n    { role: "user", content: findings.map((f) => \`## \${f.name}\\n\${f.text}\`).join("\\n\\n") },\n  ]);\n  return { messages: [summary] };\n};`,
+          }\n  const summary = await ${modelOf(n) ?? missingModel}.invoke([\n    { role: "system", content: ${tpl(cfg(n, "synthesisPrompt", ""))} },\n    ...state.messages,\n    { role: "user", content: findings.map((f) => \`## \${f.name}\\n\${f.text}\`).join("\\n\\n") },\n  ]);\n  return { messages: [summary] };\n};`,
         );
         break;
       }
       case "logic.condition": {
-        usesLastText = usesMatches = true;
+        graphHelpers.add("lastText").add("matches");
         const rules = cfg<RuleDef[]>(n, "rules", []);
         nodeFns.push(
-          `// ${n.data.label}: first matching rule wins\nconst ${toCamel(id)}Rules = ${JSON.stringify(rules.map((r) => ({ route: r.id, operator: r.operator, value: r.value })), null, 2)};\nconst ${fn} = async (state) => {\n  const text = lastText(state);\n  const hit = ${toCamel(id)}Rules.find((r) => matches(text, r.operator, r.value));\n  return { route: hit ? hit.route : "else" };\n};`,
+          `// ${n.data.label}: first matching rule wins\nconst ${toCamel(id)}Rules = ${JSON.stringify(rules.map((r) => ({ route: r.id, operator: r.operator, value: r.value })), null, 2)};\n${N(fn)} async (state) => {\n  const text = lastText(state.messages);\n  const hit = ${toCamel(id)}Rules.find((r) => matches(text, r.operator, r.value));\n  return { route: hit ? hit.route : "else" };\n};`,
         );
         break;
       }
       case "logic.ifElse":
-        usesLastText = usesMatches = true;
-        nodeFns.push(
-          `// ${n.data.label}\nconst ${fn} = async (state) => ({\n  route: matches(lastText(state), ${str(cfg(n, "operator", "contains"))}, ${str(cfg(n, "value", ""))}) ? "true" : "false",\n});`,
-        );
+        graphHelpers.add("lastText").add("matches");
+        nodeFns.push(`// ${n.data.label}\n${N(fn)} async (state) => ({\n  route: matches(lastText(state.messages), ${str(cfg(n, "operator", "contains"))}, ${str(cfg(n, "value", ""))}) ? "true" : "false",\n});`);
         break;
       case "logic.router": {
         usesModels = true;
@@ -673,12 +748,12 @@ export const ${name} = [
         const routeNames = Object.fromEntries(routes.map((r) => [toIdent(r.label || r.id), r.id]));
         nodeFns.push(
           `// ${n.data.label}: the model classifies the latest message
-const ${toCamel(id)}Routes = ${JSON.stringify(routeNames)};
+const ${toCamel(id)}Routes${T(": Record<string, string>")} = ${JSON.stringify(routeNames)};
 const ${toCamel(id)}Schema = z.object({
   route: z.enum(${JSON.stringify(Object.keys(routeNames))}),
 });
-const ${fn} = async (state) => {
-  const decision = await ${modelOf(n) ?? "undefined"}.withStructuredOutput(${toCamel(id)}Schema).invoke([
+${N(fn)} async (state) => {
+  const decision = await ${modelOf(n) ?? missingModel}.withStructuredOutput(${toCamel(id)}Schema).invoke([
     {
       role: "system",
       content: ${tpl(`Classify the conversation into exactly one route:\n${routes.map((r) => `- ${toIdent(r.label || r.id)}: ${r.description}`).join("\n")}`)},
@@ -691,16 +766,16 @@ const ${fn} = async (state) => {
         break;
       }
       case "logic.loop":
-        usesLastText = usesMatches = true;
+        graphHelpers.add("lastText").add("matches");
         nodeFns.push(
-          `// ${n.data.label}: stops after ${cfg<number>(n, "maxIterations", 3)} passes or when the condition matches\nconst ${fn} = async (state) => {\n  const count = (state.iterations[${str(id)}] ?? 0) + 1;\n  const stop = count >= ${Number(cfg(n, "maxIterations", 3))} || matches(lastText(state), ${str(cfg(n, "operator", "contains"))}, ${str(cfg(n, "value", ""))});\n  return { iterations: { [${str(id)}]: count }, route: stop ? "done" : "continue" };\n};`,
+          `// ${n.data.label}: stops after ${cfg<number>(n, "maxIterations", 3)} passes or when the condition matches\n${N(fn)} async (state) => {\n  const count = (state.iterations[${str(id)}] ?? 0) + 1;\n  const stop = count >= ${Number(cfg(n, "maxIterations", 3))} || matches(lastText(state.messages), ${str(cfg(n, "operator", "contains"))}, ${str(cfg(n, "value", ""))});\n  return { iterations: { [${str(id)}]: count }, route: stop ? "done" : "continue" };\n};`,
         );
         break;
       case "logic.approval":
-        usesLastText = true;
-        gImports.add("interrupt");
+        graphHelpers.add("lastText");
+        gImports.add("@langchain/langgraph", "interrupt");
         nodeFns.push(
-          `// ${n.data.label}: pauses until resumed with new Command({ resume: true | false })\nconst ${fn} = async (state) => {\n  const decision = interrupt({ question: ${str(cfg(n, "question", "Approve?"))}, content: lastText(state) });\n  const approved = decision === true || decision?.approved === true || /^(y|yes|approve|approved)$/i.test(String(decision).trim());\n  return { route: approved ? "approved" : "rejected" };\n};`,
+          `// ${n.data.label}: pauses until resumed with new Command({ resume: "yes" | "no" })\n${N(fn)} async (state) => {\n  const decision${T(": unknown")} = interrupt({ question: ${str(cfg(n, "question", "Approve?"))}, content: lastText(state.messages) });\n  const approved = decision === true || /^(y|yes|approve|approved|true)$/i.test(String(decision).trim());\n  return { route: approved ? "approved" : "rejected" };\n};`,
         );
         break;
       default:
@@ -708,16 +783,15 @@ const ${fn} = async (state) => {
           const all = cfg(n, "outputMode", "last") === "all";
           const recursion = n.type === "agent.react" ? Number(cfg(n, "maxIterations", 0)) : 0;
           nodeFns.push(
-            `// ${n.data.label}\nconst ${fn} = async (state) => {\n  const result = await agents.${v(n, "_agent")}.invoke({ messages: state.messages }${recursion ? `, { recursionLimit: ${recursion * 2 + 1} }` : ""});\n  return { messages: ${all ? "result.messages.slice(state.messages.length)" : "[result.messages.at(-1)]"} };\n};`,
+            `// ${n.data.label}\n${N(fn)} async (state) => {\n  const result = await agents.${v(n, "_agent")}.invoke({ messages: state.messages }${recursion ? `, { recursionLimit: ${recursion * 2 + 1} }` : ""});\n  return { messages: ${all ? "result.messages.slice(state.messages.length)" : "result.messages.slice(-1)"} };\n};`,
           );
         }
     }
     builder.push(`  .addNode(${str(id)}, ${fn})`);
   }
 
-  // Edges
-  const input = g.inputs()[0];
-  if (input && used.has(input.id)) builder.push(`  .addEdge(START, ${str(gName(input))})`);
+  const inputNode = g.inputs()[0];
+  if (inputNode && used.has(inputNode.id)) builder.push(`  .addEdge(START, ${str(gName(inputNode))})`);
   const parallels = flow.filter((n) => n.type === "logic.parallel");
   const reachableFrom = (startId: string) => {
     const seen = new Set<string>();
@@ -756,9 +830,9 @@ const ${fn} = async (state) => {
         return `${JSON.stringify(h.id)}: ${targets.length ? JSON.stringify(targets) : "[END]"}`;
       });
       const all = [...new Set(outs.flatMap((h) => g.next(n.id, h.id).map((t) => gName(t))))];
-      builder.push(
-        `  .addConditionalEdges(\n    ${str(gName(n))},\n    (state) => ({ ${mapping.join(", ")} })[state.route] ?? [END],\n    [${[...all.map((a) => str(a)), "END"].join(", ")}],\n  )`,
-      );
+      const mapName = `${toCamel(gName(n))}Branches`;
+      nodeFns.push(`// Where each branch of ${n.data.label} leads\nconst ${mapName}${T(": Record<string, string[]>")} = { ${mapping.join(", ")} };`);
+      builder.push(`  .addConditionalEdges(${str(gName(n))}, (state) => ${mapName}[state.route] ?? [END], [${[...all.map((a) => str(a)), "END"].join(", ")}])`);
     } else {
       for (const t of g.next(n.id)) {
         if (joinedTargets.has(t.id)) continue;
@@ -766,12 +840,16 @@ const ${fn} = async (state) => {
       }
     }
   }
-
   const compileOpts = [checkpointer && `checkpointer: ${checkpointer}`, store && `store: ${store}`].filter(Boolean);
-  const helperImports = [usesLastText && "lastText", usesMatches && "matches"].filter(Boolean) as string[];
-  if (usesLastText) helpersUsed.add("lastText");
-  if (usesMatches) helpersUsed.add("matches");
-  const graphJs = `import {\n  ${[...gImports].join(",\n  ")},\n} from "@langchain/langgraph";\nimport * as z from "zod";\n${agentNodes.length || subNeedsInstance.length ? `import * as agents from "./agents.js";\n` : ""}${usesModels ? `import * as models from "./models.js";\n` : ""}${compileOpts.length ? `import * as memory from "./memory.js";\n` : ""}${helperImports.length ? `import { ${helperImports.join(", ")} } from "./lib/helpers.js";\n` : ""}
+  graphHelpers.forEach((h) => {
+    helpersUsed.add(h);
+    gImports.add("./lib/helpers.js", h);
+  });
+  if (agentNodes.length || subNeedsInstance.length) gImports.addRaw(`import * as agents from "./agents.js";`);
+  if (usesModels) gImports.addRaw(`import * as models from "./models.js";`);
+  if (compileOpts.length) gImports.addRaw(`import * as memory from "./memory.js";`);
+  const graphFile = `${gImports}
+
 // Shared state for every node in the workflow.
 const State = new StateSchema({
   messages: MessagesValue,
@@ -782,6 +860,7 @@ const State = new StateSchema({
     reducer: (prev, next) => ({ ...prev, ...next }),
   }),
 });
+
 ${nodeFns.join("\n\n")}
 
 export const graph = new StateGraph(State)
@@ -789,11 +868,13 @@ ${builder.join("\n")}
   .compile(${compileOpts.length ? `{ ${compileOpts.join(", ")} }` : ""});
 `;
 
-  // ── index.js
-  const sample = input ? cfg(input, "sample", "Hello!") : "Hello!";
+  // ── index
+  const sample = inputNode ? cfg(inputNode, "sample", "Hello!") : "Hello!";
   const outFormat = g.outputs()[0] ? cfg(g.outputs()[0], "format", "text") : "text";
   const hasApproval = flow.some((n) => n.type === "logic.approval");
-  const indexJs = `import "dotenv/config";
+  const hasDb = nodes.some((n) => n.type === "tool.database");
+  const pendingExpr = ts ? `(result as { __interrupt__?: { value: { question: string; content: string } }[] }).__interrupt__` : `result.__interrupt__`;
+  const indexFile = `import "dotenv/config";
 import { randomUUID } from "node:crypto";
 ${hasApproval ? `import readline from "node:readline/promises";\nimport { Command } from "@langchain/langgraph";\n` : ""}import { graph } from "./graph.js";
 ${checkpointer ? `import { DEFAULT_THREAD_ID } from "./memory.js";\n` : ""}${mcpServers.length ? `import { mcp } from "./mcp.js";\n` : ""}
@@ -807,8 +888,8 @@ ${
     ? `
   // Human approval: answer each interrupt in the terminal.
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  while (result.__interrupt__?.length) {
-    const { question, content } = result.__interrupt__[0].value;
+  for (let pending = ${pendingExpr}; pending?.length; pending = ${pendingExpr}) {
+    const { question, content } = pending[0].value;
     console.log(\`\\n\${content}\\n\`);
     const answer = await rl.question(\`\${question} (yes/no) \`);
     result = await graph.invoke(new Command({ resume: answer }), config);
@@ -821,39 +902,39 @@ ${outFormat === "messages" ? `  for (const m of result.messages) console.log(\`[
 }
 
 ${
-  mcpServers.length || nodes.some((n) => n.type === "tool.database")
-    ? `try {\n  await main();\n} finally {\n${mcpServers.length ? "  await mcp.close();\n" : ""}${nodes.some((n) => n.type === "tool.database") ? "  // pg pools keep the process alive; exit explicitly.\n  process.exit(0);\n" : ""}}`
+  mcpServers.length || hasDb
+    ? `try {\n  await main();\n} finally {\n${mcpServers.length ? "  await mcp.close();\n" : ""}${hasDb ? "  // pg pools keep the process alive; exit explicitly.\n  process.exit(0);\n" : ""}}`
     : "await main();"
 }
 `;
 
-  // ── helpers.js
+  // ── helpers
   const helperFns: Record<string, string> = {
     env: `/** Replaces \${VAR} with process.env.VAR so secrets stay out of code. */
-export function env(value) {
-  return String(value).replace(/\\$\\{([A-Z0-9_]+)\\}/g, (_, k) => process.env[k] ?? "");
+export function env(value${T(": string")}) {
+  return String(value).replace(/\\$\\{([A-Z0-9_]+)\\}/g, (_, k${T(": string")}) => process.env[k] ?? "");
 }`,
     fillUrl: `/** Fills {{param}} placeholders, URL-encoding each value. */
-export function fillUrl(template, args) {
-  return template.replace(/\\{\\{\\s*(\\w+)\\s*\\}\\}/g, (_, k) => encodeURIComponent(args[k] ?? ""));
+export function fillUrl(template${T(": string")}, args${T(": Record<string, unknown>")}) {
+  return template.replace(/\\{\\{\\s*(\\w+)\\s*\\}\\}/g, (_, k${T(": string")}) => encodeURIComponent(String(args[k] ?? "")));
 }`,
-    readResponse: `export async function readResponse(res) {
+    readResponse: `export async function readResponse(res${T(": Response")}) {
   const text = await res.text();
   if (!res.ok) return \`HTTP \${res.status}: \${text.slice(0, 1000)}\`;
   return text.slice(0, 20_000);
 }`,
     safePath: `import path from "node:path";
 /** Resolves a path inside root and rejects anything that escapes it. */
-export function safePath(root, rel) {
+export function safePath(root${T(": string")}, rel${T(": string")}) {
   const target = path.resolve(root, rel);
   if (target !== root && !target.startsWith(root + path.sep)) throw new Error("Path is outside the workspace");
   return target;
 }`,
-    lastText: `/** Text of the most recent message in the state. */
-export function lastText(state) {
-  return state.messages.at(-1)?.text ?? "";
+    lastText: `${ts ? 'import type { BaseMessage } from "@langchain/core/messages";\n' : ""}/** Text of the most recent message. */
+export function lastText(messages${T(": BaseMessage[]")}) {
+  return messages.at(-1)?.text ?? "";
 }`,
-    matches: `export function matches(text, operator, value) {
+    matches: `export function matches(text${T(": string")}, operator${T(": string")}, value${T(": string")}) {
   const t = String(text ?? "");
   const v = String(value ?? "");
   switch (operator) {
@@ -869,8 +950,8 @@ export function lastText(state) {
     loadDocuments: `import { readFile } from "node:fs/promises";
 import { Document } from "@langchain/core/documents";
 /** Loads local text files and web pages as LangChain Documents. */
-export async function loadDocuments({ files = [], urls = [] }) {
-  const docs = [];
+export async function loadDocuments({ files = [], urls = [] }${T(": { files?: string[]; urls?: string[] }")}) {
+  const docs${T(": Document[]")} = [];
   for (const file of files) {
     docs.push(new Document({ pageContent: await readFile(file, "utf8"), metadata: { source: file } }));
   }
@@ -887,15 +968,14 @@ export async function loadDocuments({ files = [], urls = [] }) {
   const helperList = [...helpersUsed].filter((h) => helperFns[h]);
   const helperImportLines = new Set<string>();
   const helperBodies = helperList.map((h) => {
-    const lines = helperFns[h].split("\n");
     const body: string[] = [];
-    for (const l of lines) {
+    for (const l of helperFns[h].split("\n")) {
       if (l.startsWith("import ")) helperImportLines.add(l);
       else body.push(l);
     }
     return body.join("\n");
   });
-  const helpersJs = helperList.length ? `${[...helperImportLines].join("\n")}${helperImportLines.size ? "\n\n" : ""}${helperBodies.join("\n\n")}\n` : "";
+  const helpersFile = helperList.length ? `${[...helperImportLines].join("\n")}${helperImportLines.size ? "\n\n" : ""}${helperBodies.join("\n\n")}\n` : "";
 
   // ── skills
   const skillFiles: GeneratedFile[] = nodes
@@ -906,19 +986,39 @@ export async function loadDocuments({ files = [], urls = [] }) {
       content: `---\nname: ${toIdent(cfg(s, "name", "skill")).replace(/_/g, "-")}\ndescription: ${String(cfg(s, "description", "")).replace(/\n/g, " ")}\n---\n\n${cfg(s, "instructions", "")}\n`,
     }));
 
-  // ── package.json / env / README
-  const dependencies = Object.fromEntries([...deps].sort().map((d) => [d, VERSIONS[d] ?? "latest"]));
-  const pkgName = toIdent(project.name, "agent").replace(/_/g, "-");
+  // ── package.json / tsconfig / env / README
+  const sorted = (set: Set<string>) => Object.fromEntries([...set].sort().map((d) => [d, versions[d] ?? "latest"]));
+  const dependencies = sorted(deps);
+  const devDependencies = sorted(devDeps);
   const packageJson = JSON.stringify(
     {
-      name: pkgName,
+      name: toIdent(project.name, "agent").replace(/_/g, "-"),
       version: "0.1.0",
       private: true,
       type: "module",
       description: project.description || `${project.name} — exported from AgentsKit`,
-      scripts: { start: "node src/index.js" },
+      scripts: ts ? { start: "tsx src/index.ts", typecheck: "tsc --noEmit" } : { start: "node src/index.js" },
       engines: { node: ">=20" },
       dependencies,
+      ...(ts ? { devDependencies } : {}),
+    },
+    null,
+    2,
+  );
+  const tsconfig = JSON.stringify(
+    {
+      compilerOptions: {
+        target: "ES2022",
+        module: "NodeNext",
+        moduleResolution: "NodeNext",
+        strict: true,
+        esModuleInterop: true,
+        skipLibCheck: true,
+        resolveJsonModule: true,
+        noEmit: true,
+        types: ["node"],
+      },
+      include: ["src"],
     },
     null,
     2,
@@ -926,23 +1026,30 @@ export async function loadDocuments({ files = [], urls = [] }) {
   const envVars = [...env.entries()].map(([name, description]) => ({ name, description }));
   const envExample = `# Copy to .env and fill in. Never commit real keys.\n${envVars.map((e) => `# ${e.description}\n${e.name}=`).join("\n")}\n${checkpointer ? "\n# Optional: continue a specific conversation thread\n# THREAD_ID=default\n" : ""}`;
 
+  const src = (name: string) => `src/${name}.${ext}`;
   const files: GeneratedFile[] = [
-    { path: "src/index.js", content: indexJs, language: "javascript" },
-    { path: "src/graph.js", content: graphJs, language: "javascript" },
+    { path: src("index"), content: indexFile, language: lang },
+    { path: src("graph"), content: graphFile, language: lang },
   ];
-  if (agentNodes.length || subNeedsInstance.length) files.push({ path: "src/agents.js", content: agentsJs, language: "javascript" });
-  if (models.length) files.push({ path: "src/models.js", content: modelsJs, language: "javascript" });
-  if (toolsJs) files.push({ path: "src/tools.js", content: toolsJs, language: "javascript" });
-  if (mcpJs) files.push({ path: "src/mcp.js", content: mcpJs, language: "javascript" });
-  if (knowledgeJs) files.push({ path: "src/knowledge.js", content: knowledgeJs, language: "javascript" });
-  if (memNodes.length) files.push({ path: "src/memory.js", content: memoryJs, language: "javascript" });
-  if (helpersJs) files.push({ path: "src/lib/helpers.js", content: helpersJs, language: "javascript" });
-  files.push(...skillFiles);
+  if (agentNodes.length || subNeedsInstance.length) files.push({ path: src("agents"), content: agentsFile, language: lang });
+  if (models.length) files.push({ path: src("models"), content: modelsFile, language: lang });
+  if (toolsFile) files.push({ path: src("tools"), content: toolsFile, language: lang });
+  if (mcpFile) files.push({ path: src("mcp"), content: mcpFile, language: lang });
+  if (knowledgeFile) files.push({ path: src("knowledge"), content: knowledgeFile, language: lang });
+  if (memNodes.length) files.push({ path: src("memory"), content: memoryFile, language: lang });
+  if (helpersFile) files.push({ path: `src/lib/helpers.${ext}`, content: helpersFile, language: lang });
+  files.push(...skillFiles, ...dataFiles);
   files.push({ path: "package.json", content: packageJson + "\n", language: "json" });
+  if (ts) files.push({ path: "tsconfig.json", content: tsconfig + "\n", language: "json" });
   files.push({ path: ".env.example", content: envExample, language: "shell" });
-  files.push({ path: "README.md", content: readme(project, envVars, files, warnings, { hasApproval, ragFiles: ragNodes.flatMap((r) => cfg<string[]>(r, "files", []) ?? []) }), language: "markdown" });
+  files.push({ path: ".gitignore", content: "node_modules\n.env\n", language: "text" });
+  files.push({
+    path: "README.md",
+    content: readme(project, envVars, files, warnings, { hasApproval, ts, localFiles: ragNodes.flatMap((r) => cfg<string[]>(r, "files", []) ?? []) }),
+    language: "markdown",
+  });
 
-  return { files, dependencies, envVars, warnings };
+  return { files, dependencies, devDependencies, envVars, warnings: [...new Set(warnings)], language: ts ? "ts" : "js" };
 }
 
 function topoResources(list: WorkflowNode[], g: WorkflowGraph) {
@@ -964,13 +1071,26 @@ function readme(
   envVars: { name: string; description: string }[],
   files: GeneratedFile[],
   warnings: string[],
-  extra: { hasApproval: boolean; ragFiles: string[] },
+  extra: { hasApproval: boolean; ts: boolean; localFiles: string[] },
 ) {
+  const ext = extra.ts ? "ts" : "js";
+  const desc: Record<string, string> = {
+    [`src/index.${ext}`]: "Command-line entry point",
+    [`src/graph.${ext}`]: "LangGraph StateGraph — nodes, edges and routing",
+    [`src/agents.${ext}`]: "Agent definitions (createAgent / createDeepAgent)",
+    [`src/models.${ext}`]: "Chat model configuration",
+    [`src/tools.${ext}`]: "Tool definitions",
+    [`src/mcp.${ext}`]: "MCP server connections",
+    [`src/knowledge.${ext}`]: "Document loading, splitting and vector stores",
+    [`src/memory.${ext}`]: "Checkpointers and stores",
+    [`src/lib/helpers.${ext}`]: "Small shared helpers",
+  };
+  const dataFiles = files.filter((f) => f.path.startsWith("data/"));
   return `# ${project.name}
 
 ${project.description || "An AI agent workflow exported from AgentsKit."}
 
-Built with [LangChain.js](https://docs.langchain.com/oss/javascript/langchain/overview), [LangGraph.js](https://docs.langchain.com/oss/javascript/langgraph/overview)${files.some((f) => f.content.includes("deepagents")) ? ", [Deep Agents](https://docs.langchain.com/oss/javascript/deepagents/overview)" : ""}${files.some((f) => f.path === "src/mcp.js") ? " and the [MCP adapters](https://docs.langchain.com/oss/javascript/langchain/mcp)" : ""}.
+Built with [LangChain.js](https://docs.langchain.com/oss/javascript/langchain/overview) and [LangGraph.js](https://docs.langchain.com/oss/javascript/langgraph/overview)${files.some((f) => f.content.includes("deepagents")) ? ", plus [Deep Agents](https://docs.langchain.com/oss/javascript/deepagents/overview)" : ""}${files.some((f) => f.path.startsWith("src/mcp.")) ? " and the [MCP adapters](https://docs.langchain.com/oss/javascript/langchain/mcp)" : ""}. ${extra.ts ? "Written in TypeScript and run with [tsx](https://tsx.is)." : "Plain JavaScript (ES modules)."}
 
 ## Setup
 
@@ -980,34 +1100,22 @@ Requires Node.js 20 or newer.
 npm install
 cp .env.example .env   # then fill in your keys
 \`\`\`
-${envVars.length ? `\n### Environment variables\n\n| Variable | Purpose |\n| --- | --- |\n${envVars.map((e) => `| \`${e.name}\` | ${e.description} |`).join("\n")}\n` : ""}${extra.ragFiles.length ? `\n### Knowledge files\n\nThe RAG components read these files at startup — create them before running:\n\n${extra.ragFiles.map((f) => `- \`${f}\``).join("\n")}\n` : ""}
+${envVars.length ? `\n### Environment variables\n\n| Variable | Purpose |\n| --- | --- |\n${envVars.map((e) => `| \`${e.name}\` | ${e.description} |`).join("\n")}\n` : ""}${dataFiles.length ? `\n### Documents\n\nYour uploaded documents are included as extracted text in \`data/\`:\n\n${dataFiles.map((f) => `- \`${f.path}\``).join("\n")}\n` : ""}${extra.localFiles.length ? `\nThese local files are also read at startup — make sure they exist:\n\n${extra.localFiles.map((f) => `- \`${f}\``).join("\n")}\n` : ""}
 ## Run
 
 \`\`\`bash
 npm start -- "your question here"
 \`\`\`
-${extra.hasApproval ? "\nThe workflow pauses at the Human Approval step and asks for a yes/no answer in the terminal.\n" : ""}
+${extra.ts ? "\nType-check with `npm run typecheck`.\n" : ""}${extra.hasApproval ? "\nThe workflow pauses at the Human Approval step and asks for a yes/no answer in the terminal.\n" : ""}
 ## Project structure
 
 | File | What it contains |
 | --- | --- |
 ${files
   .filter((f) => f.path.startsWith("src/") || f.path.startsWith("skills/"))
-  .map((f) => `| \`${f.path}\` | ${FILE_DESCRIPTIONS[f.path] ?? (f.path.startsWith("skills/") ? "Agent skill (Agent Skills spec)" : "")} |`)
+  .map((f) => `| \`${f.path}\` | ${desc[f.path] ?? (f.path.startsWith("skills/") ? "Agent skill (Agent Skills spec)" : "")} |`)
   .join("\n")}
 
-The graph in \`src/graph.js\` mirrors the canvas: every Input, agent, logic and Output node becomes a LangGraph node, and each connection becomes an edge.
-${warnings.length ? `\n## Notes\n\n${warnings.map((w) => `- ${w}`).join("\n")}\n` : ""}`;
+The graph in \`src/graph.${ext}\` mirrors the canvas: every Input, agent, logic and Output node becomes a LangGraph node, and each connection becomes an edge.
+${warnings.length ? `\n## Notes\n\n${[...new Set(warnings)].map((w) => `- ${w}`).join("\n")}\n` : ""}`;
 }
-
-const FILE_DESCRIPTIONS: Record<string, string> = {
-  "src/index.js": "Command-line entry point",
-  "src/graph.js": "LangGraph StateGraph — nodes, edges and routing",
-  "src/agents.js": "Agent definitions (createAgent / createDeepAgent)",
-  "src/models.js": "Chat model configuration",
-  "src/tools.js": "Tool definitions",
-  "src/mcp.js": "MCP server connections",
-  "src/knowledge.js": "Document loading, splitting and vector stores",
-  "src/memory.js": "Checkpointers and stores",
-  "src/lib/helpers.js": "Small shared helpers",
-};

@@ -26,7 +26,7 @@ export const DEFAULT_SETTINGS: Settings = {
   confirmDelete: true,
   edgeStyle: "smooth",
   defaultProvider: "openai",
-  defaultModel: "gpt-5.5-mini",
+  defaultModel: "gpt-5.4-mini",
   tavilyEnabled: true,
   mcpDefaultUrl: "https://docs.langchain.com/mcp",
 };

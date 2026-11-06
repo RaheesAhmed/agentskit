@@ -1,3 +1,4 @@
+import { PREBUILT_TOOLS, PROVIDERS } from "../workflow/catalog";
 // Shared types between the test panel (client) and the run API (server).
 
 import type { Workflow } from "../workflow/types";
@@ -23,6 +24,8 @@ export interface RunRequest {
   /** Prior turns, when the workflow has conversation memory */
   history?: RunMessage[];
   credentials: Record<string, string>;
+  /** Text of uploaded documents referenced by the workflow, keyed by upload id */
+  documents?: Record<string, { name: string; text: string }>;
   resume?: ResumeState;
 }
 
@@ -39,11 +42,15 @@ export type RunEvent =
   | { type: "done"; output: string; messages: RunMessage[]; durationMs: number }
   | { type: "fatal"; message: string };
 
-export const RUNNABLE_PROVIDERS = ["openai", "anthropic", "google"];
-
-export const CREDENTIALS: Record<string, { label: string; help: string; url: string }> = {
-  OPENAI_API_KEY: { label: "OpenAI API key", help: "Used for OpenAI models.", url: "https://platform.openai.com/api-keys" },
-  ANTHROPIC_API_KEY: { label: "Anthropic API key", help: "Used for Claude models.", url: "https://console.anthropic.com/settings/keys" },
-  GOOGLE_API_KEY: { label: "Google AI API key", help: "Used for Gemini models.", url: "https://aistudio.google.com/apikey" },
-  TAVILY_API_KEY: { label: "Tavily API key", help: "Used by Web Search.", url: "https://app.tavily.com" },
-};
+/** Help links for credentials the test runner can ask for. */
+export function credentialInfo(name: string): { label: string; url?: string } {
+  for (const p of PROVIDERS) {
+    const e = p.env.find((x) => x.name === name);
+    if (e) return { label: e.label, url: p.keyUrl };
+  }
+  for (const t of PREBUILT_TOOLS) {
+    const e = t.env.find((x) => x.name === name);
+    if (e) return { label: e.label, url: e.url };
+  }
+  return { label: name };
+}

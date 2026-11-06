@@ -7,10 +7,12 @@ No sign-up — projects and history are stored locally in your browser.
 ## Features
 
 - **Visual builder** (`/builder/:id`) — drag-and-drop canvas with typed connection points, undo/redo, copy/paste, multi-select, auto-arrange, mini-map, zoom/fit, autosave and keyboard shortcuts.
-- **47 components** across agents (createAgent, ReAct, tool-calling, supervisor, multi-agent, sub-agent, DeepAgent), models (OpenAI, Anthropic, Gemini, Groq, Mistral, Ollama), memory, tools, MCP, RAG, logic (routers, if/else, loops, parallel, human approval) and skills/plugins.
+- **88 components**: agents (createAgent, ReAct, tool-calling, supervisor, multi-agent, sub-agent, DeepAgent), **17 chat model providers** (every `initChatModel` provider plus any OpenAI-compatible endpoint), **29 prebuilt LangChain tools** (Tavily, Exa, Perplexity, Brave, DuckDuckGo, SerpAPI, Wikipedia, Wolfram Alpha, Google Places, DALL·E, and OpenAI/Claude/Gemini built-in tools), memory, MCP, RAG with document uploads, logic and skills/plugins.
+- **Connections that just work** — drop a connection anywhere on a node and it snaps to the matching handle; valid targets light up while you drag.
+- **Document uploads** — PDF, Markdown, text, CSV, JSON and HTML are parsed in the browser, stored in IndexedDB, used by test runs and bundled into the export.
 - **Validation** — missing models, dangling branches, duplicate names, approvals without a checkpointer, unreachable nodes.
 - **Real test runs** — the `/api/run` route executes the workflow with LangChain on the server and streams node-by-node events, tool calls and errors. Components that can't run on a shared server (local files, databases, custom code, stdio MCP) are reported as skipped, never faked.
-- **Code export** — a modular ES-module project (`models.js`, `tools.js`, `mcp.js`, `memory.js`, `agents.js`, `graph.js`, `index.js`) with `package.json`, `.env.example` and README, downloadable as a zip.
+- **Code export** — a strict **TypeScript** project (or plain JavaScript) split into models, tools, MCP, knowledge, memory, agents and a LangGraph graph, with `package.json`, `tsconfig.json`, `.env.example` and README, downloadable as a zip.
 - **Templates, history and settings** — 8 editable templates, a local activity timeline, theme/editor preferences, and JSON backup/restore.
 
 ## Development
@@ -26,7 +28,7 @@ Open http://localhost:3000.
 
 | Path | Responsibility |
 | --- | --- |
-| `lib/workflow/` | Graph data model, component registry, config schemas, validation |
+| `lib/workflow/` | Graph data model, provider & tool catalog, component registry, validation |
 | `lib/codegen/` | Node.js code generation and syntax highlighting |
 | `lib/runtime/` | Server-side workflow execution (test runner) |
 | `lib/builder/` | Editor state (Zustand), undo/redo, auto-layout |

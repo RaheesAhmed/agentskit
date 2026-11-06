@@ -3,7 +3,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { zipSync, strToU8 } from "fflate";
 import { X, Copy, Download, Check, FileCode2, FileJson, FileText, FolderArchive, Terminal, AlertTriangle, Package, KeyRound } from "lucide-react";
-import { generateProject, type GeneratedFile } from "@/lib/codegen/generate";
+import { generateProject, type ExportLanguage, type GeneratedFile } from "@/lib/codegen/generate";
+import { getUploads, uploadIdsIn } from "@/lib/store/files";
 import type { Project } from "@/lib/workflow/types";
 import { validateWorkflow } from "@/lib/workflow/validate";
 import { logActivity } from "@/lib/store/history";
@@ -16,11 +17,32 @@ function FileIcon({ f }: { f: GeneratedFile }) {
   if (f.language === "json") return <FileJson className="size-3.5" />;
   if (f.language === "markdown") return <FileText className="size-3.5" />;
   if (f.language === "shell") return <Terminal className="size-3.5" />;
+  if (f.language === "text") return <FileText className="size-3.5" />;
   return <FileCode2 className="size-3.5" />;
 }
 
 export function ExportDialog({ project, onClose }: { project: Project; onClose: () => void }) {
-  const gen = useMemo(() => generateProject(project), [project]);
+  const [language, setLanguage] = useState<ExportLanguage>(() => {
+    try {
+      return (localStorage.getItem("agentskit:export-language") as ExportLanguage) || "ts";
+    } catch {
+      return "ts";
+    }
+  });
+  const [uploads, setUploads] = useState<Record<string, { name: string; text: string }> | null>(null);
+  useEffect(() => {
+    getUploads(uploadIdsIn(project.workflow.nodes))
+      .then((files) => setUploads(Object.fromEntries(Object.entries(files).map(([id, f]) => [id, { name: f.name, text: f.text }]))))
+      .catch(() => setUploads({}));
+  }, [project]);
+  const gen = useMemo(() => generateProject(project, { language, uploads: uploads ?? {} }), [project, language, uploads]);
+  const chooseLanguage = (l: ExportLanguage) => {
+    setLanguage(l);
+    setActive((a) => (a.startsWith("src/") ? a.replace(/\.(ts|js)$/, `.${l}`) : a));
+    try {
+      localStorage.setItem("agentskit:export-language", l);
+    } catch {}
+  };
   const validation = useMemo(() => validateWorkflow(project.workflow), [project]);
   const [active, setActive] = useState<string>("setup");
   const [copied, setCopied] = useState(false);
@@ -47,7 +69,7 @@ export function ExportDialog({ project, onClose }: { project: Project; onClose: 
     for (const f of gen.files) entries[`${folder}/${f.path}`] = strToU8(f.content);
     const zipped = zipSync(entries, { level: 6 });
     downloadBlob(new Blob([zipped as BlobPart], { type: "application/zip" }), `${folder}.zip`);
-    record(`Downloaded project bundle (${gen.files.length} files)`);
+    record(`Downloaded ${language === "ts" ? "TypeScript" : "JavaScript"} project (${gen.files.length} files)`);
     toast("Project bundle downloaded", { description: `${folder}.zip` });
   };
 
@@ -65,9 +87,22 @@ export function ExportDialog({ project, onClose }: { project: Project; onClose: 
         <header className="flex items-center gap-3 border-b border-line px-5 py-3.5">
           <div className="min-w-0 flex-1">
             <h2 className="text-[15px] font-semibold">Export Node.js code</h2>
-            <p className="text-[12.5px] text-muted">LangChain.js + LangGraph.js project · {gen.files.length} files · ES modules</p>
+            <p className="text-[12.5px] text-muted">LangChain.js + LangGraph.js project · {gen.files.length} files · {language === "ts" ? "TypeScript (tsx)" : "JavaScript ES modules"}</p>
           </div>
-          <Button variant="primary" onClick={downloadZip}>
+          <div className="inline-flex rounded-lg border border-line bg-subtle p-0.5" role="radiogroup" aria-label="Language">
+            {(["ts", "js"] as const).map((l) => (
+              <button
+                key={l}
+                role="radio"
+                aria-checked={language === l}
+                onClick={() => chooseLanguage(l)}
+                className={cn("rounded-md px-2.5 py-1 text-[12.5px] font-medium", language === l ? "bg-panel text-fg shadow-sm" : "text-muted hover:text-fg")}
+              >
+                {l === "ts" ? "TypeScript" : "JavaScript"}
+              </button>
+            ))}
+          </div>
+          <Button variant="primary" onClick={downloadZip} disabled={uploads === null}>
             <FolderArchive /> Download project (.zip)
           </Button>
           <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close">
@@ -117,7 +152,7 @@ export function ExportDialog({ project, onClose }: { project: Project; onClose: 
               <>
                 <div className="flex items-center gap-2 border-b border-line px-4 py-2">
                   <span className="flex-1 truncate font-mono text-[12px] text-muted">{file.path}</span>
-                  <Button size="sm" variant="ghost" onClick={() => copy(file.content)}>
+                  <Button size="sm" variant="ghost" onClick={() => (copy(file.content), record(`Copied ${file.path}`))}>
                     {copied ? <Check className="text-ok" /> : <Copy />} {copied ? "Copied" : "Copy"}
                   </Button>
                   <Button size="sm" variant="ghost" onClick={() => downloadFile(file)}>
@@ -153,7 +188,9 @@ function SetupPane({ gen, folder, onCopy, onOpen }: { gen: ReturnType<typeof gen
       <div className="mx-auto max-w-2xl space-y-8">
         <section>
           <h3 className="text-[14px] font-semibold">Run it locally</h3>
-          <p className="mt-1 text-[13px] text-muted">Requires Node.js 20+. The generated graph mirrors your canvas: each flow node is a LangGraph node and each connection an edge.</p>
+          <p className="mt-1 text-[13px] text-muted">
+            Requires Node.js 20+. {gen.language === "ts" ? "Strict TypeScript, run directly with tsx — type-check any time with npm run typecheck." : "Plain JavaScript ES modules."} The generated graph mirrors your canvas: each flow node is a LangGraph node and each connection an edge.
+          </p>
           <ol className="mt-4 space-y-3">
             {steps.map((s, i) => (
               <li key={s.title} className="flex gap-3">
@@ -203,6 +240,9 @@ function SetupPane({ gen, folder, onCopy, onOpen }: { gen: ReturnType<typeof gen
           </div>
           <p className="mt-3 text-[12px] text-muted">Adding to an existing project instead?</p>
           <CopyLine text={install} onCopy={onCopy} />
+          {Object.keys(gen.devDependencies).length > 0 && (
+            <CopyLine text={`npm install -D ${Object.entries(gen.devDependencies).map(([k, v]) => `${k}@${v}`).join(" ")}`} onCopy={onCopy} />
+          )}
         </section>
 
         {gen.warnings.length > 0 && (

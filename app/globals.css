@@ -156,10 +156,17 @@ body {
   }
 }
 .react-flow__handle {
-  width: 10px;
-  height: 10px;
-  border-width: 2px;
+  width: 13px;
+  height: 13px;
+  border-width: 2.5px;
   transition: transform 120ms ease, background 120ms ease;
+}
+/* Generous invisible hit area so handles are easy to grab and to drop on. */
+.react-flow__handle::after {
+  content: "";
+  position: absolute;
+  inset: -9px;
+  border-radius: 999px;
 }
 .react-flow__handle:hover,
 .react-flow__handle.connectingfrom,

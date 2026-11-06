@@ -108,6 +108,42 @@ export function isValidConnection(nodes: AkNode[], c: Connection | AkEdge) {
   return !!sk && sk === tk;
 }
 
+/**
+ * When a connection is dropped on a node body instead of a handle, find the
+ * handle on that node that fits. `fromType` is the side the drag started on.
+ */
+export function findCompatibleConnection(
+  nodes: AkNode[],
+  edges: AkEdge[],
+  from: { nodeId: string; handleId: string | null; type: "source" | "target" },
+  toNodeId: string,
+): Connection | null {
+  if (from.nodeId === toNodeId) return null;
+  const fromNode = nodes.find((n) => n.id === from.nodeId);
+  const toNode = nodes.find((n) => n.id === toNodeId);
+  if (!fromNode || !toNode) return null;
+  const toDef = getComponent(toNode.data.kind);
+  if (!toDef) return null;
+  if (from.type === "source") {
+    const kind = handleKind(fromNode, from.handleId, "source");
+    if (!kind) return null;
+    if (kind === "flow") return toDef.flowIn ? { source: from.nodeId, sourceHandle: from.handleId, target: toNodeId, targetHandle: "in" } : null;
+    const slots = (toDef.slots ?? []).filter((s) => s.kind === kind);
+    if (!slots.length) return null;
+    // Prefer an empty slot, then one that accepts several connections.
+    const filled = (id: string) => edges.some((e) => e.target === toNodeId && e.targetHandle === id);
+    const slot = slots.find((s) => !filled(s.id)) ?? slots.find((s) => s.multiple) ?? slots[0];
+    return { source: from.nodeId, sourceHandle: from.handleId, target: toNodeId, targetHandle: slot.id };
+  }
+  const kind = handleKind(fromNode, from.handleId, "target");
+  if (!kind) return null;
+  if (kind === "flow") {
+    const out = flowOutputs(toNode.data.kind, toNode.data.config)[0];
+    return out ? { source: toNodeId, sourceHandle: out.id, target: from.nodeId, targetHandle: from.handleId } : null;
+  }
+  return toDef.provides === kind ? { source: toNodeId, sourceHandle: "provides", target: from.nodeId, targetHandle: from.handleId } : null;
+}
+
 function projectMeta() {
   const s = useBuilder.getState();
   return { projectId: s.projectId ?? undefined, projectName: s.projectName };

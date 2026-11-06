@@ -11,9 +11,10 @@ import { ThemeToggle } from "../theme-toggle";
 import { resetSettings, secretStore, updateSettings, useSettings } from "@/lib/store/settings";
 import { clearProjects, getProjects, importProjects, useProjects } from "@/lib/store/projects";
 import { clearHistory, getHistory, replaceHistory, useHistory } from "@/lib/store/history";
-import { PROVIDERS, providerInfo } from "@/lib/workflow/registry";
-import { CREDENTIALS } from "@/lib/runtime/events";
+import { providerInfo } from "@/lib/workflow/registry";
+import { PROVIDERS, PREBUILT_TOOLS } from "@/lib/workflow/catalog";
 import { downloadBlob } from "@/lib/utils";
+import { allUploads, clearUploads, putUploads, type StoredFile } from "@/lib/store/files";
 import { useHydrated } from "@/lib/store/local";
 
 function Section({ title, description, children }: { title: string; description: string; children: ReactNode }) {
@@ -50,8 +51,9 @@ export function SettingsView() {
   useSyncExternalStore(secretStore.subscribe, secretStore.version, () => 0);
   const secretsCount = hydrated ? Object.keys(secretStore.all()).length : 0;
 
-  const exportData = () => {
-    const data = { app: "agentskit", version: 1, exportedAt: new Date().toISOString(), projects: getProjects(), history: getHistory() };
+  const exportData = async () => {
+    const files = await allUploads().catch(() => [] as StoredFile[]);
+    const data = { app: "agentskit", version: 2, exportedAt: new Date().toISOString(), projects: getProjects(), history: getHistory(), files };
     downloadBlob(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }), `agentskit-backup-${new Date().toISOString().slice(0, 10)}.json`);
     toast("Backup downloaded");
   };
@@ -62,6 +64,7 @@ export function SettingsView() {
       const list = Array.isArray(data) ? data : data.projects;
       if (!Array.isArray(list)) throw new Error("No projects found in this file.");
       const added = importProjects(list);
+      if (Array.isArray(data.files)) await putUploads(data.files as StoredFile[]);
       if (Array.isArray(data.history)) {
         const ids = new Set(getHistory().map((h) => h.id));
         replaceHistory([...getHistory(), ...data.history.filter((h: { id: string }) => !ids.has(h.id))].sort((a, b) => b.at - a.at));
@@ -144,7 +147,7 @@ export function SettingsView() {
             <div className="flex items-center gap-2 text-[13px]">
               <KeyRound className="size-4 text-muted" />
               {secretsCount ? `${secretsCount} key${secretsCount === 1 ? "" : "s"} active in this tab` : "No keys active"}
-              <span className="text-faint">· {Object.keys(CREDENTIALS).length} supported</span>
+              <span className="text-faint">· {PROVIDERS.length} model providers · {PREBUILT_TOOLS.length} prebuilt tools</span>
             </div>
             <Button variant="outline" size="sm" disabled={!secretsCount} onClick={() => (secretStore.clear(), toast("Keys cleared from this tab"))}>
               Forget keys
@@ -208,6 +211,7 @@ export function SettingsView() {
             clearHistory();
             resetSettings();
             secretStore.clear();
+            clearUploads().catch(() => {});
           }
           toast(confirm === "all" ? "AgentsKit was reset" : "All projects deleted", { tone: "info" });
         }}
