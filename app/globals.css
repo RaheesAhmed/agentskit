@@ -1,26 +1,201 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --bg: #f7f7f5;
+  --panel: #ffffff;
+  --subtle: #f1f1ee;
+  --hover: #ebebe7;
+  --line: #e4e3df;
+  --line-strong: #d4d3ce;
+  --fg: #17171a;
+  --muted: #6b6b73;
+  --faint: #a1a1a8;
+  --accent: #f25c1f;
+  --accent-fg: #ffffff;
+  --accent-soft: #fdeee6;
+  --ok: #16a34a;
+  --warn: #d97706;
+  --err: #dc2626;
+  --canvas: #f4f4f1;
+  --grid: #d9d8d3;
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.04), 0 4px 16px rgb(0 0 0 / 0.04);
+  --shadow-lg: 0 2px 4px rgb(0 0 0 / 0.04), 0 12px 40px rgb(0 0 0 / 0.1);
+
+  --cat-agents: #7c5cf5;
+  --cat-models: #0b8fd6;
+  --cat-memory: #d98a06;
+  --cat-tools: #0f9f6e;
+  --cat-mcp: #db3f8a;
+  --cat-rag: #0798b0;
+  --cat-logic: #5b6676;
+  --cat-skills: #6a9e12;
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --bg: #0b0b0d;
+  --panel: #131316;
+  --subtle: #18181c;
+  --hover: #1f1f24;
+  --line: #24242a;
+  --line-strong: #32323a;
+  --fg: #ececef;
+  --muted: #8e8e98;
+  --faint: #5d5d66;
+  --accent: #ff6a2e;
+  --accent-fg: #ffffff;
+  --accent-soft: #2a1710;
+  --ok: #22c55e;
+  --warn: #f59e0b;
+  --err: #f05252;
+  --canvas: #0e0e11;
+  --grid: #26262d;
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.4);
+  --shadow-lg: 0 8px 40px rgb(0 0 0 / 0.5);
+
+  --cat-agents: #9b82ff;
+  --cat-models: #38b2f5;
+  --cat-memory: #f5a524;
+  --cat-tools: #2bc88f;
+  --cat-mcp: #f062a6;
+  --cat-rag: #22c3dc;
+  --cat-logic: #8b96a8;
+  --cat-skills: #9bd136;
+  color-scheme: dark;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-subtle: var(--subtle);
+  --color-hover: var(--hover);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-accent: var(--accent);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-soft: var(--accent-soft);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-err: var(--err);
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+  --shadow-soft: var(--shadow);
+  --shadow-pop: var(--shadow-lg);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+html,
+body {
+  background: var(--bg);
+  color: var(--fg);
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent) 25%, transparent);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ───────── React Flow theme */
+.react-flow {
+  --xy-background-color: var(--canvas);
+  --xy-edge-stroke: var(--faint);
+  --xy-edge-stroke-selected: var(--accent);
+  --xy-edge-stroke-width: 1.75;
+  --xy-connectionline-stroke: var(--accent);
+  --xy-connectionline-stroke-width: 2;
+  --xy-handle-background-color: var(--panel);
+  --xy-handle-border-color: var(--line-strong);
+  --xy-selection-background-color: color-mix(in srgb, var(--accent) 8%, transparent);
+  --xy-selection-border: 1px dashed var(--accent);
+  --xy-minimap-background-color: var(--panel);
+  --xy-minimap-mask-background-color: color-mix(in srgb, var(--bg) 70%, transparent);
+  --xy-minimap-node-background-color: var(--line-strong);
+  --xy-attribution-background-color: transparent;
+}
+.react-flow__attribution {
+  display: none;
+}
+.react-flow__minimap {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: var(--shadow);
+}
+.react-flow__edge-path {
+  transition: stroke 120ms ease;
+}
+.react-flow__edge.resource .react-flow__edge-path {
+  stroke-dasharray: 5 4;
+}
+.react-flow__edge.running .react-flow__edge-path {
+  stroke: var(--accent);
+  stroke-dasharray: 6 4;
+  animation: dash 0.6s linear infinite;
+}
+@keyframes dash {
+  to {
+    stroke-dashoffset: -10;
+  }
+}
+.react-flow__handle {
+  width: 10px;
+  height: 10px;
+  border-width: 2px;
+  transition: transform 120ms ease, background 120ms ease;
+}
+.react-flow__handle:hover,
+.react-flow__handle.connectingfrom,
+.react-flow__handle.valid {
+  transform: scale(1.35);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.react-flow__node.selectable:focus-visible {
+  outline: none;
+}
+
+/* ───────── syntax highlighting */
+.tok-k { color: #c2410c; }
+.tok-s { color: #15803d; }
+.tok-n { color: #7c3aed; }
+.tok-c { color: var(--faint); font-style: italic; }
+.tok-f { color: #0369a1; }
+.tok-p { color: var(--muted); }
+[data-theme="dark"] .tok-k { color: #ff9a6a; }
+[data-theme="dark"] .tok-s { color: #86d993; }
+[data-theme="dark"] .tok-n { color: #c4a7ff; }
+[data-theme="dark"] .tok-f { color: #79c6ff; }
+
+.dot-grid {
+  background-image: radial-gradient(var(--grid) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+@keyframes fade-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+.animate-in {
+  animation: fade-in 160ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
