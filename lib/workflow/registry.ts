@@ -1,0 +1,978 @@
+import type { CategoryId, ComponentDef, ConfigField, PortDef } from "./types";
+
+export const CATEGORIES: { id: CategoryId; label: string; color: string; description: string }[] = [
+  { id: "agents", label: "Agents", color: "var(--cat-agents)", description: "Reasoning units that call models and tools" },
+  { id: "models", label: "Models", color: "var(--cat-models)", description: "Chat model providers" },
+  { id: "memory", label: "Memory", color: "var(--cat-memory)", description: "Conversation state and long-term storage" },
+  { id: "tools", label: "Tools", color: "var(--cat-tools)", description: "Actions an agent can take" },
+  { id: "mcp", label: "MCP", color: "var(--cat-mcp)", description: "Model Context Protocol servers" },
+  { id: "rag", label: "Knowledge & RAG", color: "var(--cat-rag)", description: "Retrieval over your documents" },
+  { id: "logic", label: "Logic & Flow", color: "var(--cat-logic)", description: "Control execution order" },
+  { id: "skills", label: "Skills & Plugins", color: "var(--cat-skills)", description: "Extend agent capabilities" },
+];
+
+export const PROVIDERS = [
+  { value: "openai", label: "OpenAI", pkg: "@langchain/openai", env: "OPENAI_API_KEY", models: ["gpt-5.5", "gpt-5.5-mini", "gpt-5", "gpt-5-mini", "gpt-4.1"] },
+  { value: "anthropic", label: "Anthropic", pkg: "@langchain/anthropic", env: "ANTHROPIC_API_KEY", models: ["claude-sonnet-5", "claude-opus-5", "claude-haiku-5", "claude-sonnet-4-6"] },
+  { value: "google", label: "Google Gemini", pkg: "@langchain/google", env: "GOOGLE_API_KEY", models: ["gemini-3.6-flash", "gemini-3.7-flash", "gemini-3-pro"] },
+  { value: "groq", label: "Groq", pkg: "@langchain/groq", env: "GROQ_API_KEY", models: ["llama-3.3-70b-versatile", "openai/gpt-oss-120b"] },
+  { value: "mistralai", label: "Mistral AI", pkg: "@langchain/mistralai", env: "MISTRAL_API_KEY", models: ["mistral-large-latest", "mistral-small-latest"] },
+  { value: "ollama", label: "Ollama (local)", pkg: "@langchain/ollama", env: "", models: ["llama3.2", "qwen3", "gpt-oss"] },
+] as const;
+
+export type ProviderId = (typeof PROVIDERS)[number]["value"];
+
+export function providerInfo(id: string) {
+  return PROVIDERS.find((p) => p.value === id) ?? PROVIDERS[0];
+}
+
+const OUT: PortDef[] = [{ id: "out", kind: "flow" }];
+
+const modelFields = (provider: string): ConfigField[] => [
+  {
+    key: "model",
+    label: "Model",
+    type: "select",
+    options: providerInfo(provider).models.map((m) => ({ value: m, label: m })),
+    help: "Pick a model or type a custom model name below.",
+  },
+  { key: "customModel", label: "Custom model name", type: "text", placeholder: "Overrides the selection above", advanced: true },
+  { key: "temperature", label: "Temperature", type: "slider", min: 0, max: 2, step: 0.1, help: "Lower is more deterministic. Some newer models only accept the provider default." },
+  { key: "maxTokens", label: "Max output tokens", type: "number", min: 1, placeholder: "Provider default", advanced: true },
+  { key: "maxRetries", label: "Max retries", type: "number", min: 0, max: 15, advanced: true },
+  { key: "timeout", label: "Timeout (ms)", type: "number", min: 1000, advanced: true },
+];
+
+const modelDef = (provider: ProviderId, description: string, extra: Partial<ComponentDef> = {}): ComponentDef => {
+  const info = providerInfo(provider);
+  return {
+    type: `model.${provider}`,
+    category: "models",
+    label: info.label,
+    description,
+    usage: "Connect to the Model slot of an agent, router or summarizing memory.",
+    icon: "Cpu",
+    provides: "model",
+    fields: [
+      ...modelFields(provider),
+      ...(provider === "ollama"
+        ? [{ key: "baseUrl", label: "Base URL", type: "text", placeholder: "http://localhost:11434" } as ConfigField]
+        : []),
+    ],
+    defaults: { model: info.models[0], customModel: "", temperature: "", maxTokens: "", maxRetries: 6, timeout: "", baseUrl: "" },
+    availability: "ready",
+    packages: [info.pkg],
+    ...extra,
+  };
+};
+
+const agentBaseFields: ConfigField[] = [
+  { key: "name", label: "Agent name", type: "text", placeholder: "research_agent", help: "Used as the node name in the graph. snake_case works best.", required: true },
+  { key: "systemPrompt", label: "Instructions", type: "textarea", placeholder: "You are a helpful assistant…", help: "The system prompt that shapes the agent's behaviour." },
+];
+
+const outputFields: ConfigField[] = [
+  {
+    key: "outputMode",
+    label: "Output",
+    type: "select",
+    options: [
+      { value: "last", label: "Final message only" },
+      { value: "all", label: "All new messages (incl. tool calls)" },
+    ],
+    advanced: true,
+    help: "What this agent writes back to the shared conversation state.",
+  },
+];
+
+const agentSlots = (extra: PortDef[] = []): PortDef[] => [
+  { id: "model", kind: "model", label: "Model", required: true },
+  { id: "tools", kind: "tool", label: "Tools", multiple: true },
+  { id: "mcp", kind: "mcp", label: "MCP", multiple: true },
+  { id: "memory", kind: "memory", label: "Memory", multiple: true },
+  { id: "skills", kind: "skill", label: "Skills", multiple: true },
+  ...extra,
+];
+
+export const COMPONENTS: ComponentDef[] = [
+  // ───────────────────────── Agents
+  {
+    type: "agent.basic",
+    category: "agents",
+    label: "AI Agent",
+    description: "A general-purpose agent built with LangChain createAgent. Calls its model in a loop and uses any connected tools.",
+    usage: "Start here for most assistants. Connect a model, then optionally tools and memory.",
+    icon: "Bot",
+    flowIn: true,
+    flowOut: OUT,
+    slots: agentSlots(),
+    fields: [...agentBaseFields, ...outputFields],
+    defaults: { name: "assistant", systemPrompt: "You are a helpful assistant. Be concise and accurate.", outputMode: "last" },
+    availability: "ready",
+    packages: ["langchain"],
+  },
+  {
+    type: "agent.react",
+    category: "agents",
+    label: "ReAct Agent",
+    description: "Reason → act → observe loop. Same createAgent runtime, with instructions that make the model think step by step before each tool call.",
+    usage: "Use for multi-step problems where the agent should plan tool usage explicitly.",
+    icon: "BrainCircuit",
+    flowIn: true,
+    flowOut: OUT,
+    slots: agentSlots(),
+    fields: [
+      ...agentBaseFields,
+      { key: "maxIterations", label: "Max reasoning steps", type: "number", min: 1, max: 100, help: "Upper bound on model ↔ tool round trips (recursion limit)." },
+      ...outputFields,
+    ],
+    defaults: {
+      name: "react_agent",
+      systemPrompt:
+        "Solve the task step by step. Before each action, briefly reason about what you need. Use tools when they help, observe the result, then decide the next step. Finish with a clear final answer.",
+      maxIterations: 12,
+      outputMode: "last",
+    },
+    availability: "ready",
+    packages: ["langchain"],
+  },
+  {
+    type: "agent.toolCalling",
+    category: "agents",
+    label: "Tool Calling Agent",
+    description: "An agent focused on reliably calling tools, with an optional cap on how many tool calls it may make.",
+    usage: "Use when the agent's job is mostly orchestrating APIs or functions.",
+    icon: "Wrench",
+    flowIn: true,
+    flowOut: OUT,
+    slots: agentSlots(),
+    fields: [
+      ...agentBaseFields,
+      { key: "toolCallLimit", label: "Tool call limit per run", type: "number", min: 1, help: "Uses toolCallLimitMiddleware. Leave empty for no limit." },
+      ...outputFields,
+    ],
+    defaults: { name: "tool_agent", systemPrompt: "You call tools to complete the user's request. Always prefer tools over guessing.", toolCallLimit: 10, outputMode: "last" },
+    availability: "ready",
+    packages: ["langchain"],
+  },
+  {
+    type: "agent.supervisor",
+    category: "agents",
+    label: "Supervisor Agent",
+    description: "Coordinates specialised sub-agents. Each connected sub-agent becomes a tool the supervisor can delegate to.",
+    usage: "Connect Sub-Agent nodes to the Agents slot. The supervisor decides who handles each part of a task.",
+    icon: "Network",
+    flowIn: true,
+    flowOut: OUT,
+    slots: agentSlots([{ id: "agents", kind: "agent", label: "Agents", multiple: true, required: true }]),
+    fields: [...agentBaseFields, ...outputFields],
+    defaults: {
+      name: "supervisor",
+      systemPrompt: "You are a supervisor. Break the request into parts, delegate each part to the most suitable specialist, then combine their results into one answer.",
+      outputMode: "last",
+    },
+    availability: "ready",
+    packages: ["langchain", "zod"],
+  },
+  {
+    type: "agent.multi",
+    category: "agents",
+    label: "Multi-Agent System",
+    description: "Runs every connected sub-agent on the same input (in parallel or in sequence), then a model synthesises their answers.",
+    usage: "Use for panels of experts, debate, or getting several perspectives on one question.",
+    icon: "Users",
+    flowIn: true,
+    flowOut: OUT,
+    slots: [
+      { id: "model", kind: "model", label: "Synthesizer", required: true },
+      { id: "agents", kind: "agent", label: "Agents", multiple: true, required: true },
+    ],
+    fields: [
+      { key: "name", label: "System name", type: "text", required: true },
+      {
+        key: "mode",
+        label: "Execution",
+        type: "select",
+        options: [
+          { value: "parallel", label: "Parallel — all agents see the input" },
+          { value: "sequential", label: "Sequential — each agent sees the previous output" },
+        ],
+      },
+      { key: "synthesisPrompt", label: "Synthesis instructions", type: "textarea" },
+    ],
+    defaults: {
+      name: "agent_team",
+      mode: "parallel",
+      synthesisPrompt: "Combine the specialists' answers into a single, well-structured response. Resolve disagreements explicitly.",
+    },
+    availability: "ready",
+    packages: ["langchain"],
+  },
+  {
+    type: "agent.sub",
+    category: "agents",
+    label: "Sub-Agent",
+    description: "A specialist that a Supervisor, Multi-Agent System or DeepAgent can delegate to.",
+    usage: "Connect its top handle to the Agents slot of a supervisor-style agent. Give it a precise description — that's how it gets chosen.",
+    icon: "UserCog",
+    provides: "agent",
+    slots: [
+      { id: "model", kind: "model", label: "Model" },
+      { id: "tools", kind: "tool", label: "Tools", multiple: true },
+      { id: "mcp", kind: "mcp", label: "MCP", multiple: true },
+      { id: "skills", kind: "skill", label: "Skills", multiple: true },
+    ],
+    fields: [
+      { key: "name", label: "Name", type: "text", required: true, help: "snake_case, used as the delegation tool name." },
+      { key: "description", label: "When to delegate", type: "textarea", required: true, help: "Shown to the parent agent." },
+      { key: "systemPrompt", label: "Instructions", type: "textarea" },
+    ],
+    defaults: { name: "researcher", description: "Researches a topic in depth and returns findings with sources.", systemPrompt: "You are a meticulous researcher." },
+    availability: "ready",
+    packages: ["langchain"],
+  },
+  {
+    type: "agent.deep",
+    category: "agents",
+    label: "DeepAgent",
+    description: "A LangChain Deep Agent: planning (todos), a virtual filesystem, sub-agent spawning and skills out of the box.",
+    usage: "Use for long-horizon tasks like research reports or codebase work. Connect sub-agents and skills for more power.",
+    icon: "Sparkles",
+    flowIn: true,
+    flowOut: OUT,
+    slots: agentSlots([{ id: "agents", kind: "agent", label: "Sub-agents", multiple: true }]),
+    fields: [
+      ...agentBaseFields,
+      {
+        key: "backend",
+        label: "Filesystem",
+        type: "select",
+        options: [
+          { value: "state", label: "Virtual (in agent state)" },
+          { value: "disk", label: "Local disk (FilesystemBackend)" },
+        ],
+        help: "Where the agent's files live. Skills require local disk.",
+      },
+      { key: "rootDir", label: "Root directory", type: "text", placeholder: "./workspace", showIf: { key: "backend", equals: ["disk"] } },
+      ...outputFields,
+    ],
+    defaults: {
+      name: "deep_agent",
+      systemPrompt: "You are an expert researcher. Plan your work with todos, keep notes in files, and delegate focused sub-tasks to sub-agents.",
+      backend: "state",
+      rootDir: "./workspace",
+      outputMode: "last",
+    },
+    availability: "ready",
+    packages: ["deepagents", "langchain"],
+  },
+
+  // ───────────────────────── Models
+  modelDef("openai", "OpenAI chat models (GPT family) via @langchain/openai."),
+  modelDef("anthropic", "Anthropic Claude models via @langchain/anthropic."),
+  modelDef("google", "Google Gemini models via @langchain/google."),
+  modelDef("groq", "Fast inference for open models via @langchain/groq.", { availabilityNote: "Runs in exported code. Not available in the in-app test runner." , availability: "export-only" }),
+  modelDef("mistralai", "Mistral models via @langchain/mistralai.", { availability: "export-only", availabilityNote: "Runs in exported code. Not available in the in-app test runner." }),
+  modelDef("ollama", "Local models served by Ollama via @langchain/ollama.", { availability: "export-only", availabilityNote: "Needs a local Ollama server, so it can't run in the hosted test runner." }),
+
+  // ───────────────────────── Memory
+  {
+    type: "memory.conversation",
+    category: "memory",
+    label: "Conversation Memory",
+    description: "Remembers the full conversation per thread using a LangGraph MemorySaver checkpointer.",
+    usage: "Connect to an agent so follow-up questions keep context. Lost when the process restarts.",
+    icon: "MessagesSquare",
+    provides: "memory",
+    fields: [{ key: "threadId", label: "Default thread id", type: "text", help: "Reuse the same id to continue a conversation." }],
+    defaults: { threadId: "default" },
+    availability: "ready",
+    packages: ["@langchain/langgraph"],
+  },
+  {
+    type: "memory.shortTerm",
+    category: "memory",
+    label: "Short-Term Memory",
+    description: "Conversation memory that summarises older messages once the context grows, via summarizationMiddleware.",
+    usage: "Use for long chats so the context window doesn't overflow.",
+    icon: "Timer",
+    provides: "memory",
+    slots: [{ id: "model", kind: "model", label: "Summarizer" }],
+    fields: [
+      { key: "triggerTokens", label: "Summarise after (tokens)", type: "number", min: 500 },
+      { key: "keepMessages", label: "Keep recent messages", type: "number", min: 1 },
+    ],
+    defaults: { triggerTokens: 4000, keepMessages: 20 },
+    availability: "export-only",
+    availabilityNote: "Summarisation runs in exported code; the test runner keeps plain history.",
+    packages: ["langchain", "@langchain/langgraph"],
+  },
+  {
+    type: "memory.longTerm",
+    category: "memory",
+    label: "Long-Term Memory",
+    description: "A LangGraph store for facts that should survive across threads (user preferences, profiles).",
+    usage: "Connect to an agent; tools can read and write the store through the runtime.",
+    icon: "Database",
+    provides: "memory",
+    fields: [{ key: "namespace", label: "Namespace", type: "text", help: "Groups stored items, e.g. users" }],
+    defaults: { namespace: "memories" },
+    availability: "export-only",
+    packages: ["@langchain/langgraph"],
+  },
+  {
+    type: "memory.persistent",
+    category: "memory",
+    label: "Persistent Memory",
+    description: "Durable conversation checkpoints stored in Postgres with PostgresSaver.",
+    usage: "Use in production so threads survive restarts and can be resumed.",
+    icon: "HardDrive",
+    provides: "memory",
+    fields: [{ key: "connectionEnv", label: "Connection string env var", type: "text", help: "Read from the environment at runtime — never hard-coded." }],
+    defaults: { connectionEnv: "DATABASE_URL" },
+    availability: "export-only",
+    packages: ["@langchain/langgraph-checkpoint-postgres"],
+  },
+  {
+    type: "memory.checkpoint",
+    category: "memory",
+    label: "Checkpoint Memory",
+    description: "Checkpoints every step of the graph so runs can be paused, resumed (human approval) and time-travelled.",
+    usage: "Required for Human Approval. Attach to any agent in the workflow — it applies to the whole graph.",
+    icon: "Save",
+    provides: "memory",
+    fields: [],
+    defaults: {},
+    availability: "ready",
+    packages: ["@langchain/langgraph"],
+  },
+
+  // ───────────────────────── Tools
+  {
+    type: "tool.custom",
+    category: "tools",
+    label: "Custom Tool",
+    description: "Define your own tool: name, description, parameters and what it returns.",
+    usage: "Use a response template for simple tools, or write a JavaScript function body for full control.",
+    icon: "Hammer",
+    provides: "tool",
+    fields: [
+      { key: "name", label: "Tool name", type: "text", required: true, placeholder: "get_weather" },
+      { key: "description", label: "Description", type: "textarea", required: true, help: "The model reads this to decide when to call the tool." },
+      { key: "params", label: "Parameters", type: "params" },
+      {
+        key: "mode",
+        label: "Implementation",
+        type: "select",
+        options: [
+          { value: "template", label: "Response template" },
+          { value: "code", label: "JavaScript function body" },
+        ],
+      },
+      { key: "template", label: "Response", type: "textarea", help: "Use {{param}} to insert arguments.", showIf: { key: "mode", equals: ["template"] } },
+      { key: "code", label: "Function body", type: "code", help: "Receives `args`. Return a string or JSON-serialisable value.", showIf: { key: "mode", equals: ["code"] } },
+    ],
+    defaults: {
+      name: "get_weather",
+      description: "Get the current weather for a city.",
+      params: [{ name: "city", type: "string", description: "City name" }],
+      mode: "template",
+      template: "It's always sunny in {{city}}!",
+      code: "return `It's always sunny in ${args.city}!`;",
+    },
+    availability: "ready",
+    availabilityNote: "Code mode runs only in exported code; the test runner supports templates.",
+    packages: ["langchain", "zod"],
+  },
+  {
+    type: "tool.http",
+    category: "tools",
+    label: "HTTP Request",
+    description: "Lets the agent call a single HTTP endpoint. Arguments fill {{placeholders}} in the URL and body.",
+    usage: "Use for one specific endpoint, e.g. a status check or a lookup.",
+    icon: "Globe",
+    provides: "tool",
+    fields: [
+      { key: "name", label: "Tool name", type: "text", required: true },
+      { key: "description", label: "Description", type: "textarea", required: true },
+      { key: "method", label: "Method", type: "select", options: ["GET", "POST", "PUT", "PATCH", "DELETE"].map((m) => ({ value: m, label: m })) },
+      { key: "url", label: "URL", type: "text", placeholder: "https://api.example.com/items/{{id}}", required: true },
+      { key: "params", label: "Parameters", type: "params" },
+      { key: "headers", label: "Headers", type: "keyvalue", help: "Use ${ENV_VAR} to read secrets from the environment.", advanced: true },
+      { key: "body", label: "Body template", type: "textarea", showIf: { key: "method", equals: ["POST", "PUT", "PATCH"] } },
+    ],
+    defaults: {
+      name: "fetch_json",
+      description: "Fetch a JSON document from the public JSONPlaceholder API by id.",
+      method: "GET",
+      url: "https://jsonplaceholder.typicode.com/todos/{{id}}",
+      params: [{ name: "id", type: "number", description: "Item id" }],
+      headers: [],
+      body: "",
+    },
+    availability: "ready",
+    packages: ["langchain", "zod"],
+  },
+  {
+    type: "tool.api",
+    category: "tools",
+    label: "API Integration",
+    description: "Connect a REST API with a base URL and auth header. The agent chooses the path, method and body.",
+    usage: "Use when the agent should explore several endpoints of the same API.",
+    icon: "Plug",
+    provides: "tool",
+    fields: [
+      { key: "name", label: "Tool name", type: "text", required: true },
+      { key: "description", label: "Description", type: "textarea", required: true, help: "Describe the API's endpoints so the model knows what to call." },
+      { key: "baseUrl", label: "Base URL", type: "text", required: true },
+      { key: "authHeader", label: "Auth header", type: "text", placeholder: "Authorization" },
+      { key: "authEnv", label: "Auth value env var", type: "text", placeholder: "MY_API_TOKEN", help: "Value is read from the environment. Prefix (e.g. Bearer) below." },
+      { key: "authPrefix", label: "Auth prefix", type: "text", placeholder: "Bearer", advanced: true },
+      { key: "allowWrite", label: "Allow POST/PUT/DELETE", type: "toggle" },
+    ],
+    defaults: {
+      name: "github_api",
+      description: "Call the GitHub REST API. Example paths: /repos/{owner}/{repo}, /search/repositories?q=...",
+      baseUrl: "https://api.github.com",
+      authHeader: "Authorization",
+      authEnv: "GITHUB_TOKEN",
+      authPrefix: "Bearer",
+      allowWrite: false,
+    },
+    availability: "ready",
+    packages: ["langchain", "zod"],
+  },
+  {
+    type: "tool.webSearch",
+    category: "tools",
+    label: "Web Search",
+    description: "Search the web with Tavily (@langchain/tavily).",
+    usage: "Give research agents access to current information. Needs a TAVILY_API_KEY.",
+    icon: "Search",
+    provides: "tool",
+    fields: [
+      { key: "maxResults", label: "Max results", type: "number", min: 1, max: 20 },
+      { key: "topic", label: "Topic", type: "select", options: ["general", "news", "finance"].map((v) => ({ value: v, label: v })) },
+      { key: "includeAnswer", label: "Include short answer", type: "toggle", advanced: true },
+    ],
+    defaults: { maxResults: 5, topic: "general", includeAnswer: false },
+    availability: "ready",
+    packages: ["@langchain/tavily"],
+  },
+  {
+    type: "tool.python",
+    category: "tools",
+    label: "Python Execution",
+    description: "Run Python code produced by the agent inside a sandbox.",
+    usage: "Requires a sandboxed interpreter. Not wired yet — use a DeepAgent with a sandbox backend in exported code.",
+    icon: "Terminal",
+    provides: "tool",
+    fields: [],
+    defaults: {},
+    availability: "planned",
+    availabilityNote: "Planned. Executing model-written code needs a sandbox provider, which AgentsKit doesn't configure yet. This node is excluded from exported code.",
+  },
+  {
+    type: "tool.database",
+    category: "tools",
+    label: "Database Tool",
+    description: "Lets the agent run SQL against Postgres using the pg driver. Read-only by default.",
+    usage: "Use for analytics or lookup agents. Describe your schema in the description.",
+    icon: "Table",
+    provides: "tool",
+    fields: [
+      { key: "name", label: "Tool name", type: "text", required: true },
+      { key: "description", label: "Description", type: "textarea", required: true, help: "Include table names and columns." },
+      { key: "connectionEnv", label: "Connection string env var", type: "text" },
+      { key: "readOnly", label: "Read-only (SELECT only)", type: "toggle" },
+      { key: "rowLimit", label: "Row limit", type: "number", min: 1 },
+    ],
+    defaults: {
+      name: "query_database",
+      description: "Run a SQL query against the analytics database. Tables: orders(id, customer_id, total, created_at), customers(id, name, email).",
+      connectionEnv: "DATABASE_URL",
+      readOnly: true,
+      rowLimit: 100,
+    },
+    availability: "export-only",
+    availabilityNote: "Needs a database reachable from your machine.",
+    packages: ["pg", "langchain", "zod"],
+  },
+  {
+    type: "tool.files",
+    category: "tools",
+    label: "File Operations",
+    description: "Read, write and list files inside one sandboxed directory.",
+    usage: "Use for agents that draft documents or process local files.",
+    icon: "FolderOpen",
+    provides: "tool",
+    fields: [
+      { key: "rootDir", label: "Root directory", type: "text", help: "Paths outside this directory are rejected." },
+      { key: "allowWrite", label: "Allow writing files", type: "toggle" },
+    ],
+    defaults: { rootDir: "./workspace", allowWrite: true },
+    availability: "export-only",
+    availabilityNote: "Accesses the local filesystem, so it only runs in exported code.",
+    packages: ["langchain", "zod"],
+  },
+
+  // ───────────────────────── MCP
+  {
+    type: "mcp.server",
+    category: "mcp",
+    label: "MCP Server",
+    description: "Connect an MCP server over stdio or Streamable HTTP with @langchain/mcp-adapters. All of its tools become agent tools.",
+    usage: "Connect to an agent's MCP slot to give it every tool on the server, or to MCP Tool / Resource / Prompt nodes for finer control.",
+    icon: "Server",
+    provides: "mcp",
+    fields: [
+      { key: "serverName", label: "Server name", type: "text", required: true, help: "Tool names get this prefix, e.g. docs_search." },
+      {
+        key: "transport",
+        label: "Transport",
+        type: "select",
+        options: [
+          { value: "http", label: "Streamable HTTP (remote)" },
+          { value: "stdio", label: "stdio (local command)" },
+          { value: "sse", label: "SSE (legacy)" },
+        ],
+      },
+      { key: "url", label: "URL", type: "text", placeholder: "https://example.com/mcp", showIf: { key: "transport", equals: ["http", "sse"] } },
+      { key: "command", label: "Command", type: "text", placeholder: "npx", showIf: { key: "transport", equals: ["stdio"] } },
+      { key: "args", label: "Arguments", type: "list", showIf: { key: "transport", equals: ["stdio"] } },
+      { key: "headers", label: "Headers", type: "keyvalue", help: "Use ${ENV_VAR} for tokens.", showIf: { key: "transport", equals: ["http", "sse"] }, advanced: true },
+      { key: "toolFilter", label: "Only these tools", type: "list", help: "Leave empty to expose every tool.", advanced: true },
+    ],
+    defaults: { serverName: "docs", transport: "http", url: "https://docs.langchain.com/mcp", command: "npx", args: [], headers: [], toolFilter: [] },
+    availability: "ready",
+    availabilityNote: "HTTP servers work in the test runner; stdio servers run only in exported code.",
+    packages: ["@langchain/mcp-adapters"],
+  },
+  {
+    type: "mcp.tool",
+    category: "mcp",
+    label: "MCP Tool",
+    description: "Pick specific tools from a connected MCP server.",
+    usage: "Connect an MCP Server into this node, list the tool names, then connect it to an agent's Tools slot.",
+    icon: "PocketKnife",
+    provides: "tool",
+    slots: [{ id: "server", kind: "mcp", label: "Server", required: true }],
+    fields: [{ key: "tools", label: "Tool names", type: "list", required: true, help: "Names as the server exposes them (without prefix)." }],
+    defaults: { tools: ["search_docs_by_lang_chain"] },
+    availability: "ready",
+    packages: ["@langchain/mcp-adapters"],
+  },
+  {
+    type: "mcp.resource",
+    category: "mcp",
+    label: "MCP Resource",
+    description: "Reads a resource from an MCP server at startup and adds it to the agent's instructions as context.",
+    usage: "Use for reference material (schemas, policies) the agent should always see.",
+    icon: "FileText",
+    provides: "skill",
+    slots: [{ id: "server", kind: "mcp", label: "Server", required: true }],
+    fields: [{ key: "uri", label: "Resource URI", type: "text", required: true, placeholder: "file:///policies/refunds.md" }],
+    defaults: { uri: "" },
+    availability: "export-only",
+    packages: ["@langchain/mcp-adapters"],
+  },
+  {
+    type: "mcp.prompt",
+    category: "mcp",
+    label: "MCP Prompt",
+    description: "Fetches a prompt template from an MCP server and uses it as part of the agent's instructions.",
+    usage: "Use when your team manages prompts centrally on an MCP server.",
+    icon: "ScrollText",
+    provides: "skill",
+    slots: [{ id: "server", kind: "mcp", label: "Server", required: true }],
+    fields: [
+      { key: "promptName", label: "Prompt name", type: "text", required: true },
+      { key: "arguments", label: "Arguments", type: "keyvalue" },
+    ],
+    defaults: { promptName: "", arguments: [] },
+    availability: "export-only",
+    packages: ["@langchain/mcp-adapters"],
+  },
+
+  // ───────────────────────── RAG
+  {
+    type: "rag.loader",
+    category: "rag",
+    label: "Document Loader",
+    description: "Loads text from local files (.txt, .md, .json) and URLs into LangChain Documents.",
+    usage: "Feed into a Text Splitter or straight into a Vector Store.",
+    icon: "FileInput",
+    provides: "documents",
+    fields: [
+      { key: "files", label: "File paths", type: "list", help: "Relative to where you run the agent." },
+      { key: "urls", label: "URLs", type: "list", help: "Fetched as text; HTML tags are stripped." },
+    ],
+    defaults: { files: ["./docs/handbook.md"], urls: [] },
+    availability: "export-only",
+    packages: ["@langchain/core"],
+  },
+  {
+    type: "rag.splitter",
+    category: "rag",
+    label: "Text Splitter",
+    description: "Splits documents into overlapping chunks with RecursiveCharacterTextSplitter.",
+    usage: "Place between the loader and the vector store. Smaller chunks = more precise retrieval.",
+    icon: "Scissors",
+    provides: "documents",
+    slots: [{ id: "documents", kind: "documents", label: "Docs", required: true, multiple: true }],
+    fields: [
+      { key: "chunkSize", label: "Chunk size", type: "number", min: 100 },
+      { key: "chunkOverlap", label: "Chunk overlap", type: "number", min: 0 },
+    ],
+    defaults: { chunkSize: 1000, chunkOverlap: 200 },
+    availability: "export-only",
+    packages: ["@langchain/textsplitters"],
+  },
+  {
+    type: "rag.embeddings",
+    category: "rag",
+    label: "Embeddings",
+    description: "Turns text into vectors. OpenAI embeddings via @langchain/openai.",
+    usage: "Connect to a Vector Store or RAG Pipeline.",
+    icon: "Binary",
+    provides: "embeddings",
+    fields: [
+      {
+        key: "model",
+        label: "Model",
+        type: "select",
+        options: ["text-embedding-3-small", "text-embedding-3-large"].map((v) => ({ value: v, label: v })),
+      },
+    ],
+    defaults: { model: "text-embedding-3-small" },
+    availability: "export-only",
+    packages: ["@langchain/openai"],
+  },
+  {
+    type: "rag.vectorstore",
+    category: "rag",
+    label: "Vector Store",
+    description: "An in-memory vector store (MemoryVectorStore) that indexes your chunks.",
+    usage: "Needs documents and embeddings. Connect it to a Retriever.",
+    icon: "Boxes",
+    provides: "vectorstore",
+    slots: [
+      { id: "documents", kind: "documents", label: "Docs", required: true, multiple: true },
+      { id: "embeddings", kind: "embeddings", label: "Embed", required: true },
+    ],
+    fields: [],
+    defaults: {},
+    availability: "export-only",
+    packages: ["@langchain/classic"],
+  },
+  {
+    type: "rag.retriever",
+    category: "rag",
+    label: "Retriever",
+    description: "Exposes a vector store to agents as a search tool.",
+    usage: "Connect to an agent's Tools slot. The agent decides when to look things up.",
+    icon: "ScanSearch",
+    provides: "tool",
+    slots: [{ id: "vectorstore", kind: "vectorstore", label: "Store", required: true }],
+    fields: [
+      { key: "name", label: "Tool name", type: "text", required: true },
+      { key: "description", label: "Description", type: "textarea", required: true },
+      { key: "k", label: "Results (k)", type: "number", min: 1, max: 50 },
+    ],
+    defaults: { name: "search_knowledge_base", description: "Search the internal knowledge base for relevant passages.", k: 4 },
+    availability: "export-only",
+    packages: ["langchain", "zod"],
+  },
+  {
+    type: "rag.pipeline",
+    category: "rag",
+    label: "RAG Pipeline",
+    description: "Load → split → embed → retrieve in one node. Exposes a search tool over your documents.",
+    usage: "The fastest way to give an agent knowledge of your files.",
+    icon: "Library",
+    provides: "tool",
+    fields: [
+      { key: "name", label: "Tool name", type: "text", required: true },
+      { key: "description", label: "Description", type: "textarea", required: true },
+      { key: "files", label: "File paths", type: "list" },
+      { key: "urls", label: "URLs", type: "list" },
+      { key: "chunkSize", label: "Chunk size", type: "number", min: 100, advanced: true },
+      { key: "chunkOverlap", label: "Chunk overlap", type: "number", min: 0, advanced: true },
+      { key: "embeddingModel", label: "Embedding model", type: "select", options: ["text-embedding-3-small", "text-embedding-3-large"].map((v) => ({ value: v, label: v })), advanced: true },
+      { key: "k", label: "Results (k)", type: "number", min: 1, max: 50, advanced: true },
+    ],
+    defaults: {
+      name: "search_docs",
+      description: "Search the product documentation.",
+      files: ["./docs/handbook.md"],
+      urls: [],
+      chunkSize: 1000,
+      chunkOverlap: 200,
+      embeddingModel: "text-embedding-3-small",
+      k: 4,
+    },
+    availability: "export-only",
+    packages: ["@langchain/openai", "@langchain/classic", "@langchain/textsplitters", "langchain", "zod"],
+  },
+
+  // ───────────────────────── Logic
+  {
+    type: "logic.input",
+    category: "logic",
+    label: "Input",
+    description: "Where a run starts. The user's message enters the workflow here.",
+    usage: "Every workflow needs exactly one Input.",
+    icon: "LogIn",
+    flowOut: OUT,
+    fields: [{ key: "sample", label: "Sample input", type: "textarea", help: "Pre-filled in the test panel and the exported CLI." }],
+    defaults: { sample: "Hello! What can you do?" },
+    availability: "ready",
+  },
+  {
+    type: "logic.output",
+    category: "logic",
+    label: "Output",
+    description: "Where a run ends. The last message becomes the result.",
+    usage: "Connect the final step(s) here. You can have several.",
+    icon: "LogOut",
+    flowIn: true,
+    fields: [
+      {
+        key: "format",
+        label: "Format",
+        type: "select",
+        options: [
+          { value: "text", label: "Text" },
+          { value: "messages", label: "Full message history" },
+        ],
+      },
+    ],
+    defaults: { format: "text" },
+    availability: "ready",
+  },
+  {
+    type: "logic.condition",
+    category: "logic",
+    label: "Conditional Router",
+    description: "Routes on rules evaluated against the latest message. The first matching rule wins; otherwise Else.",
+    usage: "Use for deterministic routing on keywords or patterns, without an extra LLM call.",
+    icon: "Split",
+    flowIn: true,
+    branchesFrom: "rules",
+    fields: [{ key: "rules", label: "Rules", type: "rules" }],
+    defaults: { rules: [{ id: "r1", label: "refund", operator: "contains", value: "refund" }] },
+    availability: "ready",
+  },
+  {
+    type: "logic.ifElse",
+    category: "logic",
+    label: "If / Else",
+    description: "Two-way branch on a single condition over the latest message.",
+    usage: "Use for simple yes/no decisions.",
+    icon: "GitBranch",
+    flowIn: true,
+    flowOut: [
+      { id: "true", kind: "flow", label: "True" },
+      { id: "false", kind: "flow", label: "False" },
+    ],
+    fields: [
+      { key: "operator", label: "Operator", type: "select", options: OPERATORS() },
+      { key: "value", label: "Value", type: "text" },
+    ],
+    defaults: { operator: "contains", value: "urgent" },
+    availability: "ready",
+  },
+  {
+    type: "logic.router",
+    category: "logic",
+    label: "LLM Router",
+    description: "Uses a model to classify the latest message into one of your routes.",
+    usage: "Use when routing needs understanding, e.g. intent detection.",
+    icon: "Signpost",
+    flowIn: true,
+    branchesFrom: "routes",
+    slots: [{ id: "model", kind: "model", label: "Model", required: true }],
+    fields: [{ key: "routes", label: "Routes", type: "routes" }],
+    defaults: {
+      routes: [
+        { id: "billing", label: "billing", description: "Payments, invoices, refunds" },
+        { id: "technical", label: "technical", description: "Bugs, errors, how-to questions" },
+      ],
+    },
+    availability: "ready",
+    packages: ["langchain", "zod"],
+  },
+  {
+    type: "logic.loop",
+    category: "logic",
+    label: "Loop",
+    description: "Repeats a section until a condition is met or the iteration limit is hit.",
+    usage: "Connect Continue back to an earlier step; Done exits the loop.",
+    icon: "Repeat",
+    flowIn: true,
+    flowOut: [
+      { id: "continue", kind: "flow", label: "Continue" },
+      { id: "done", kind: "flow", label: "Done" },
+    ],
+    fields: [
+      { key: "maxIterations", label: "Max iterations", type: "number", min: 1, max: 50 },
+      { key: "operator", label: "Stop when latest message", type: "select", options: OPERATORS() },
+      { key: "value", label: "Value", type: "text" },
+    ],
+    defaults: { maxIterations: 3, operator: "contains", value: "APPROVED" },
+    availability: "ready",
+  },
+  {
+    type: "logic.parallel",
+    category: "logic",
+    label: "Parallel",
+    description: "Fans out to every connected branch at once. Branches rejoin at the next shared node.",
+    usage: "Use to run independent agents simultaneously.",
+    icon: "Columns3",
+    flowIn: true,
+    flowOut: OUT,
+    fields: [],
+    defaults: {},
+    availability: "ready",
+  },
+  {
+    type: "logic.approval",
+    category: "logic",
+    label: "Human Approval",
+    description: "Pauses the run with a LangGraph interrupt until a person approves or rejects.",
+    usage: "Use before risky actions. Requires Checkpoint or Conversation memory in the workflow.",
+    icon: "ShieldCheck",
+    flowIn: true,
+    flowOut: [
+      { id: "approved", kind: "flow", label: "Approved" },
+      { id: "rejected", kind: "flow", label: "Rejected" },
+    ],
+    fields: [{ key: "question", label: "Question for the reviewer", type: "textarea" }],
+    defaults: { question: "Approve the draft above?" },
+    availability: "ready",
+    packages: ["@langchain/langgraph"],
+  },
+
+  // ───────────────────────── Skills & plugins
+  {
+    type: "skill.add",
+    category: "skills",
+    label: "Add Skill",
+    description: "Author a skill (name, description, instructions). Exported as a SKILL.md following the Agent Skills spec.",
+    usage: "DeepAgents load skills on demand. Other agents get the instructions appended to their prompt.",
+    icon: "BookOpen",
+    provides: "skill",
+    fields: [
+      { key: "name", label: "Skill name", type: "text", required: true, placeholder: "write-report" },
+      { key: "description", label: "When to use", type: "textarea", required: true },
+      { key: "instructions", label: "Instructions", type: "textarea", required: true },
+    ],
+    defaults: {
+      name: "write-report",
+      description: "Use when the user asks for a written report or summary document.",
+      instructions: "1. Outline the sections first.\n2. Cite sources inline.\n3. End with key takeaways as bullet points.",
+    },
+    availability: "ready",
+  },
+  {
+    type: "skill.directory",
+    category: "skills",
+    label: "Configure Skill",
+    description: "Load an existing folder of skills (each with a SKILL.md) from disk.",
+    usage: "Connect to a DeepAgent to reuse skills shared across projects.",
+    icon: "FolderCog",
+    provides: "skill",
+    fields: [{ key: "path", label: "Skills directory", type: "text", help: "Relative to the DeepAgent's root directory." }],
+    defaults: { path: "/skills/" },
+    availability: "export-only",
+    availabilityNote: "Only DeepAgents with a local-disk filesystem can load skill folders.",
+  },
+  {
+    type: "skill.plugin",
+    category: "skills",
+    label: "Add Plugin",
+    description: "Import LangChain-compatible tools from an npm package.",
+    usage: "Use for community or in-house tool packages. AgentsKit adds the import and dependency.",
+    icon: "Puzzle",
+    provides: "tool",
+    fields: [
+      { key: "packageName", label: "npm package", type: "text", required: true, placeholder: "@acme/agent-tools" },
+      { key: "version", label: "Version", type: "text", placeholder: "latest" },
+      { key: "exportName", label: "Export name", type: "text", required: true, help: "A tool, or an array of tools." },
+    ],
+    defaults: { packageName: "", version: "latest", exportName: "" },
+    availability: "export-only",
+  },
+  {
+    type: "skill.external",
+    category: "skills",
+    label: "External Capability",
+    description: "Connect a hosted capability that speaks MCP, from a preset or your own URL.",
+    usage: "A shortcut for well-known remote MCP servers. Connect to an agent's MCP slot.",
+    icon: "Cable",
+    provides: "mcp",
+    fields: [
+      {
+        key: "preset",
+        label: "Capability",
+        type: "select",
+        options: [
+          { value: "langchain-docs", label: "LangChain Docs search" },
+          { value: "langchain-reference", label: "LangChain API reference" },
+          { value: "custom", label: "Custom MCP URL" },
+        ],
+      },
+      { key: "url", label: "URL", type: "text", showIf: { key: "preset", equals: ["custom"] } },
+      { key: "serverName", label: "Server name", type: "text", showIf: { key: "preset", equals: ["custom"] } },
+      { key: "tokenEnv", label: "Token env var", type: "text", advanced: true, showIf: { key: "preset", equals: ["custom"] } },
+    ],
+    defaults: { preset: "langchain-docs", url: "", serverName: "external", tokenEnv: "" },
+    availability: "ready",
+    packages: ["@langchain/mcp-adapters"],
+  },
+];
+
+function OPERATORS() {
+  return [
+    { value: "contains", label: "contains" },
+    { value: "notContains", label: "does not contain" },
+    { value: "equals", label: "equals" },
+    { value: "startsWith", label: "starts with" },
+    { value: "regex", label: "matches regex" },
+    { value: "lengthGt", label: "length greater than" },
+  ];
+}
+
+export const OPERATOR_OPTIONS = OPERATORS();
+
+const BY_TYPE = new Map(COMPONENTS.map((c) => [c.type, c]));
+
+export function getComponent(type: string): ComponentDef | undefined {
+  return BY_TYPE.get(type);
+}
+
+export function componentsByCategory(category: CategoryId) {
+  return COMPONENTS.filter((c) => c.category === category);
+}
+
+export function categoryOf(type: string) {
+  const def = getComponent(type);
+  return CATEGORIES.find((c) => c.id === def?.category);
+}
+
+/** Flow output handles for a node, including dynamic branches. */
+export function flowOutputs(type: string, config: Record<string, unknown>) {
+  const def = getComponent(type);
+  if (!def) return [];
+  if (def.branchesFrom) {
+    const items = (config[def.branchesFrom] as { id: string; label: string }[]) ?? [];
+    const outs = items.map((i) => ({ id: i.id, kind: "flow" as const, label: i.label || i.id }));
+    if (def.type === "logic.condition") outs.push({ id: "else", kind: "flow", label: "Else" });
+    return outs;
+  }
+  return def.flowOut ?? [];
+}
+
+export function isAgentType(type: string) {
+  return type.startsWith("agent.") && type !== "agent.sub";
+}

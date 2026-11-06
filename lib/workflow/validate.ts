@@ -1,0 +1,173 @@
+import { WorkflowGraph, cfg } from "./graph";
+import { getComponent } from "./registry";
+import type { Workflow } from "./types";
+import { toIdent } from "../utils";
+
+export type Severity = "error" | "warning" | "info";
+
+export interface Issue {
+  id: string;
+  severity: Severity;
+  message: string;
+  nodeId?: string;
+  fix?: string;
+}
+
+export interface ValidationResult {
+  ok: boolean;
+  issues: Issue[];
+  errors: number;
+  warnings: number;
+}
+
+export function validateWorkflow(wf: Workflow): ValidationResult {
+  const g = new WorkflowGraph(wf);
+  const issues: Issue[] = [];
+  let i = 0;
+  const add = (severity: Severity, message: string, nodeId?: string, fix?: string) =>
+    issues.push({ id: `${i++}`, severity, message, nodeId, fix });
+
+  const inputs = g.inputs();
+  if (inputs.length === 0) add("error", "The workflow has no Input node.", undefined, "Drag an Input from Logic & Flow onto the canvas.");
+  if (inputs.length > 1) inputs.slice(1).forEach((n) => add("error", "Only one Input node is allowed.", n.id));
+  if (g.outputs().length === 0) add("error", "The workflow has no Output node.", undefined, "Add an Output node and connect the last step to it.");
+
+  const reachable = g.reachable();
+  const used = g.usedNodes();
+
+  for (const node of wf.nodes) {
+    const def = getComponent(node.type);
+    const label = node.data.label;
+    if (!def) {
+      add("error", `Unknown component type “${node.type}”.`, node.id);
+      continue;
+    }
+    if (def.availability === "planned") {
+      add("warning", `${label} is planned and not yet available. It will be skipped in exported code.`, node.id);
+    }
+
+    // Flow connectivity
+    if (def.flowIn && !reachable.has(node.id)) {
+      add("warning", `${label} is not reachable from the Input.`, node.id, "Connect it into the flow or delete it.");
+    }
+    if (reachable.has(node.id) && node.type !== "logic.output") {
+      const outs = g.handlesOf(node);
+      if (outs.length && g.next(node.id).length === 0) {
+        add("error", `${label} has no outgoing connection.`, node.id, "Connect its right-hand handle to the next step or an Output.");
+      }
+      if (node.type === "logic.condition" || node.type === "logic.router" || node.type === "logic.ifElse") {
+        for (const h of outs) {
+          if (g.next(node.id, h.id).length === 0) add("warning", `Branch “${h.label}” of ${label} is not connected — runs taking it will end there.`, node.id);
+        }
+      }
+    }
+
+    if (def.provides && g.consumers(node.id).length === 0) {
+      add("info", `${label} isn't connected to anything.`, node.id);
+    }
+
+    // Required slots
+    for (const slot of def.slots ?? []) {
+      if (!slot.required) continue;
+      if (g.slot(node.id, slot.id).length === 0) {
+        if (node.type === "agent.sub" && slot.id === "model") continue;
+        add(used.has(node.id) ? "error" : "warning", `${label} needs something connected to its ${slot.label} slot.`, node.id);
+      }
+    }
+    if (node.type === "agent.sub" && g.slot(node.id, "model").length === 0) {
+      const parent = g.consumers(node.id)[0];
+      if (parent && parent.type !== "agent.deep" && g.slot(parent.id, "model").length === 0) {
+        add("error", `${label} has no model, and its parent has none to inherit.`, node.id);
+      } else if (parent && parent.type !== "agent.deep") {
+        add("info", `${label} will use its parent's model.`, node.id);
+      }
+    }
+
+    // Required fields
+    for (const f of def.fields) {
+      if (!f.required) continue;
+      if (f.showIf && !f.showIf.equals.includes(node.data.config[f.showIf.key] as string)) continue;
+      const v = node.data.config[f.key];
+      if (v === undefined || v === "" || (Array.isArray(v) && v.length === 0)) {
+        add("error", `${label}: “${f.label}” is required.`, node.id);
+      }
+    }
+
+    // Type-specific checks
+    if (node.type === "mcp.server") {
+      const t = cfg(node, "transport", "http");
+      if ((t === "http" || t === "sse") && !/^https?:\/\//.test(cfg(node, "url", ""))) add("error", `${label}: enter a valid http(s) URL.`, node.id);
+      if (t === "stdio" && !cfg(node, "command", "")) add("error", `${label}: enter the command that starts the server.`, node.id);
+    }
+    if (node.type === "skill.directory") {
+      const consumers = g.consumers(node.id);
+      if (consumers.some((c) => c.type !== "agent.deep" || cfg(c, "backend") !== "disk")) {
+        add("warning", `${label} only works with a DeepAgent using the Local disk filesystem.`, node.id);
+      }
+    }
+    if (node.type === "skill.plugin" && cfg(node, "packageName", "") && !/^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/.test(cfg(node, "packageName", ""))) {
+      add("error", `${label}: “${cfg(node, "packageName")}” is not a valid npm package name.`, node.id);
+    }
+    if (node.type === "tool.custom" && cfg(node, "mode") === "code") {
+      add("info", `${label} uses custom code. It runs in exported code but not in the in-app test runner.`, node.id);
+    }
+  }
+
+  // Agents with the same identifier collide in the generated graph.
+  const names = new Map<string, string>();
+  for (const a of [...g.agents(), ...wf.nodes.filter((n) => n.type === "agent.sub")]) {
+    const id = toIdent(cfg(a, "name", a.data.label));
+    if (names.has(id)) add("error", `Two agents share the name “${id}”. Names must be unique.`, a.id);
+    names.set(id, a.id);
+  }
+
+  // Tool names must be unique per agent
+  for (const a of [...g.agents(), ...wf.nodes.filter((n) => n.type === "agent.sub")]) {
+    const toolNames = g
+      .slot(a.id, "tools")
+      .map((t) => cfg<string>(t, "name", ""))
+      .filter(Boolean);
+    const dup = toolNames.find((t, idx) => toolNames.indexOf(t) !== idx);
+    if (dup) add("error", `${a.data.label} has two tools named “${dup}”.`, a.id);
+  }
+
+  // Human approval needs a checkpointer
+  const approvals = wf.nodes.filter((n) => n.type === "logic.approval" && reachable.has(n.id));
+  const hasCheckpointer = g
+    .memoryNodes()
+    .some((m) => ["memory.checkpoint", "memory.conversation", "memory.persistent", "memory.shortTerm"].includes(m.type));
+  if (approvals.length && !hasCheckpointer) {
+    approvals.forEach((a) =>
+      add("error", `${a.data.label} pauses the run, which needs a checkpointer.`, a.id, "Attach Checkpoint Memory to any agent."),
+    );
+  }
+
+  // Cycles without a loop node can run forever.
+  if (hasCycleWithoutLoop(g)) add("warning", "The flow contains a cycle without a Loop node. LangGraph's recursion limit will stop it.");
+
+  if (g.agents().length === 0 && wf.nodes.length > 0) add("warning", "There are no agents in this workflow yet.", undefined, "Drag an AI Agent from the library.");
+
+  const order: Record<Severity, number> = { error: 0, warning: 1, info: 2 };
+  issues.sort((a, b) => order[a.severity] - order[b.severity]);
+  const errors = issues.filter((x) => x.severity === "error").length;
+  const warnings = issues.filter((x) => x.severity === "warning").length;
+  return { ok: errors === 0, issues, errors, warnings };
+}
+
+function hasCycleWithoutLoop(g: WorkflowGraph) {
+  const state = new Map<string, number>();
+  let found = false;
+  const visit = (id: string, path: string[]) => {
+    if (found) return;
+    state.set(id, 1);
+    for (const nx of g.next(id)) {
+      if (state.get(nx.id) === 1) {
+        const cycle = path.slice(path.indexOf(nx.id));
+        if (!cycle.some((c) => g.node(c)?.type === "logic.loop")) found = true;
+      } else if (!state.get(nx.id)) visit(nx.id, [...path, nx.id]);
+    }
+    state.set(id, 2);
+  };
+  for (const i of g.inputs()) visit(i.id, [i.id]);
+  return found;
+}

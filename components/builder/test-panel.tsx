@@ -1,0 +1,478 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Play, Square, KeyRound, Check, X, Loader2, AlertCircle, MinusCircle, Pause, Wrench, ExternalLink, RotateCcw, MessageSquare, Info, ChevronDown } from "lucide-react";
+import { useBuilder, toWorkflow } from "@/lib/builder/store";
+import { runRequirements } from "@/lib/runtime/requirements";
+import { CREDENTIALS, type RunEvent, type RunMessage, type ResumeState } from "@/lib/runtime/events";
+import { validateWorkflow, type ValidationResult } from "@/lib/workflow/validate";
+import { secretStore } from "@/lib/store/settings";
+import { logActivity } from "@/lib/store/history";
+import { Button } from "../ui/button";
+import { Input, Textarea, Badge } from "../ui/field";
+import { IssueList } from "./inspector";
+import { cn } from "@/lib/utils";
+
+type Tab = "test" | "logs" | "problems";
+
+export function BottomPanel({
+  tab,
+  setTab,
+  onClose,
+  validation,
+  onFocusNode,
+  projectId,
+  projectName,
+}: {
+  tab: Tab;
+  setTab: (t: Tab) => void;
+  onClose: () => void;
+  validation: ValidationResult;
+  onFocusNode: (id: string) => void;
+  projectId: string;
+  projectName: string;
+}) {
+  const events = useBuilder((s) => s.runEvents);
+  const tabs: { id: Tab; label: string; badge?: React.ReactNode }[] = [
+    { id: "test", label: "Test" },
+    { id: "logs", label: "Execution logs", badge: events.length ? <span className="text-faint">{events.length}</span> : null },
+    {
+      id: "problems",
+      label: "Problems",
+      badge: validation.errors ? <Badge tone="err">{validation.errors}</Badge> : validation.warnings ? <Badge tone="warn">{validation.warnings}</Badge> : null,
+    },
+  ];
+  return (
+    <div className="flex h-full flex-col border-t border-line bg-panel">
+      <div className="flex h-10 shrink-0 items-center gap-1 border-b border-line px-2" role="tablist">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            role="tab"
+            aria-selected={tab === t.id}
+            onClick={() => setTab(t.id)}
+            className={cn("flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[12.5px] font-medium", tab === t.id ? "bg-hover text-fg" : "text-muted hover:text-fg")}
+          >
+            {t.label} {t.badge}
+          </button>
+        ))}
+        <div className="flex-1" />
+        <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close panel">
+          <ChevronDown />
+        </Button>
+      </div>
+      <div className="min-h-0 flex-1">
+        {tab === "test" && <TestTab projectId={projectId} projectName={projectName} onFocusNode={onFocusNode} />}
+        {tab === "logs" && <LogsTab events={events} onFocusNode={onFocusNode} />}
+        {tab === "problems" && (
+          <div className="h-full overflow-y-auto p-3">
+            <IssueList validation={validation} onFocusNode={onFocusNode} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; projectName: string; onFocusNode: (id: string) => void }) {
+  const nodes = useBuilder((s) => s.nodes);
+  const edges = useBuilder((s) => s.edges);
+  const runs = useBuilder((s) => s.runs);
+  const events = useBuilder((s) => s.runEvents);
+  const applyRunEvent = useBuilder((s) => s.applyRunEvent);
+  const resetRun = useBuilder((s) => s.resetRun);
+  const workflow = useMemo(() => toWorkflow(nodes, edges), [nodes, edges]);
+  const reqs = useMemo(() => runRequirements(workflow), [workflow]);
+  const sample = String(nodes.find((n) => n.data.kind === "logic.input")?.data.config.sample ?? "");
+  const [input, setInput] = useState(sample);
+  const [running, setRunning] = useState(false);
+  const [history, setHistory] = useState<RunMessage[]>([]);
+  const [remember, setRemember] = useState(false);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const abortRef = useRef<AbortController | null>(null);
+  useSyncExternalStore(secretStore.subscribe, secretStore.version, () => 0);
+
+  const missing = reqs.credentials.filter((c) => !secretStore.get(c.name));
+  const lastEvent = events.at(-1);
+  const interrupt = [...events].reverse().find((e): e is Extract<RunEvent, { type: "interrupt" }> => e.type === "interrupt");
+  const pendingInterrupt = interrupt && lastEvent?.type === "interrupt" ? interrupt : null;
+  const done = [...events].reverse().find((e): e is Extract<RunEvent, { type: "done" }> => e.type === "done");
+  const fatal = [...events].reverse().find((e): e is Extract<RunEvent, { type: "fatal" }> => e.type === "fatal");
+  const needsCreds = [...events].reverse().find((e): e is Extract<RunEvent, { type: "missing_credentials" }> => e.type === "missing_credentials");
+
+  useEffect(() => () => abortRef.current?.abort(), []);
+
+  const run = async (resume?: ResumeState) => {
+    const v = validateWorkflow(workflow);
+    if (!v.ok && !resume) {
+      resetRun();
+      applyRunEvent({ type: "fatal", message: `Fix ${v.errors} validation error${v.errors === 1 ? "" : "s"} before running (see Problems).` });
+      return;
+    }
+    if (!resume) resetRun();
+    setRunning(true);
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    let outcome: "success" | "error" | "info" = "info";
+    let detail = "Test run stopped";
+    try {
+      const res = await fetch("/api/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workflow, input, history: reqs.hasMemory ? history : [], credentials: secretStore.all(), resume }),
+        signal: ctrl.signal,
+      });
+      if (!res.ok || !res.body) throw new Error((await res.text()) || `Request failed (${res.status})`);
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      for (;;) {
+        const { value, done: finished } = await reader.read();
+        if (finished) break;
+        buf += decoder.decode(value, { stream: true });
+        let nl;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line) continue;
+          const ev = JSON.parse(line) as RunEvent;
+          applyRunEvent(ev);
+          if (ev.type === "done") {
+            outcome = "success";
+            detail = `Test run completed in ${(ev.durationMs / 1000).toFixed(1)}s`;
+            if (reqs.hasMemory) setHistory(ev.messages);
+          } else if (ev.type === "fatal") {
+            outcome = "error";
+            detail = `Test run failed: ${ev.message}`;
+          } else if (ev.type === "interrupt") {
+            detail = "Test run paused for human approval";
+          } else if (ev.type === "missing_credentials") {
+            outcome = "error";
+            detail = "Test run blocked: missing API keys";
+          }
+        }
+      }
+    } catch (err) {
+      if ((err as Error).name === "AbortError") {
+        applyRunEvent({ type: "fatal", message: "Run cancelled." });
+      } else {
+        outcome = "error";
+        detail = `Test run failed: ${(err as Error).message}`;
+        applyRunEvent({ type: "fatal", message: (err as Error).message });
+      }
+    } finally {
+      setRunning(false);
+      abortRef.current = null;
+      logActivity({ type: "agent.tested", projectId, projectName, detail, status: outcome });
+    }
+  };
+
+  const saveKeys = () => {
+    for (const [k, v] of Object.entries(drafts)) if (v.trim()) secretStore.set(k, v.trim(), remember);
+    setDrafts({});
+  };
+
+  const ordered = useMemo(() => {
+    const seen: string[] = [];
+    for (const e of events) if ((e.type === "node_start" || e.type === "node_skip") && !seen.includes(e.nodeId)) seen.push(e.nodeId);
+    return seen;
+  }, [events]);
+  const toolCalls = events.filter((e): e is Extract<RunEvent, { type: "tool_call" }> => e.type === "tool_call");
+
+  return (
+    <div className="grid h-full min-h-0 md:grid-cols-[minmax(280px,380px)_1fr]">
+      {/* Left: input + configuration */}
+      <div className="min-h-0 overflow-y-auto border-b border-line p-3 md:border-r md:border-b-0">
+        <label htmlFor="test-input" className="mb-1.5 flex items-center justify-between text-[12px] font-medium text-muted">
+          Input message
+          {reqs.hasMemory && history.length > 0 && (
+            <button onClick={() => setHistory([])} className="inline-flex items-center gap-1 text-[11.5px] text-faint hover:text-fg">
+              <RotateCcw className="size-3" /> New conversation ({Math.floor(history.length / 2)} turns)
+            </button>
+          )}
+        </label>
+        <Textarea
+          id="test-input"
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          rows={3}
+          placeholder="Ask your agent something…"
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !running) run();
+          }}
+        />
+        <div className="mt-2 flex items-center gap-2">
+          {running ? (
+            <Button variant="outline" onClick={() => abortRef.current?.abort()}>
+              <Square /> Stop
+            </Button>
+          ) : (
+            <Button variant="primary" onClick={() => run()} disabled={!input.trim() || missing.length > 0}>
+              <Play /> Run
+            </Button>
+          )}
+          <span className="text-[11.5px] text-faint">⌘/Ctrl + Enter</span>
+        </div>
+        {reqs.hasMemory && <p className="mt-2 flex items-center gap-1.5 text-[11.5px] text-muted"><MessageSquare className="size-3.5" /> Memory is attached — follow-up runs continue the conversation.</p>}
+
+        {reqs.credentials.length > 0 && (
+          <div className="mt-4 rounded-xl border border-line p-3">
+            <div className="flex items-center gap-2 text-[12.5px] font-semibold">
+              <KeyRound className="size-3.5 text-muted" /> Credentials for this run
+            </div>
+            <div className="mt-2.5 space-y-2.5">
+              {reqs.credentials.map((c) => {
+                const info = CREDENTIALS[c.name];
+                const set = !!secretStore.get(c.name);
+                return (
+                  <div key={c.name}>
+                    <div className="mb-1 flex items-center justify-between text-[11.5px]">
+                      <span className="font-mono">{c.name}</span>
+                      {set ? (
+                        <span className="inline-flex items-center gap-1 text-ok">
+                          <Check className="size-3" /> set
+                          <button onClick={() => secretStore.set(c.name, "", remember)} className="ml-1 text-faint hover:text-err" aria-label={`Forget ${c.name}`}>
+                            <X className="size-3" />
+                          </button>
+                        </span>
+                      ) : (
+                        <a href={info?.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-accent hover:underline">
+                          Get a key <ExternalLink className="size-3" />
+                        </a>
+                      )}
+                    </div>
+                    {!set && (
+                      <Input
+                        type="password"
+                        autoComplete="off"
+                        placeholder={`${info?.label ?? c.name} — used by ${c.reason}`}
+                        value={drafts[c.name] ?? ""}
+                        onChange={(e) => setDrafts((d) => ({ ...d, [c.name]: e.target.value }))}
+                        onKeyDown={(e) => e.key === "Enter" && saveKeys()}
+                        className="h-8 text-[12.5px]"
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            {missing.length > 0 && (
+              <>
+                <label className="mt-3 flex items-center gap-2 text-[11.5px] text-muted">
+                  <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} className="accent-[var(--accent)]" />
+                  Remember for this tab (session storage)
+                </label>
+                <Button size="sm" variant="secondary" className="mt-2 w-full" onClick={saveKeys} disabled={!Object.values(drafts).some((v) => v.trim())}>
+                  Use keys
+                </Button>
+              </>
+            )}
+            <p className="mt-2.5 text-[11px] leading-snug text-faint">Keys are kept in memory, sent only with your test requests, and never saved to projects or exported code.</p>
+          </div>
+        )}
+
+        {reqs.unsupported.length > 0 && (
+          <div className="mt-4 rounded-xl border border-line bg-subtle p-3">
+            <div className="flex items-center gap-1.5 text-[12px] font-semibold">
+              <Info className="size-3.5 text-muted" /> Not executed in test runs
+            </div>
+            <ul className="mt-2 space-y-1.5">
+              {reqs.unsupported.map((u) => (
+                <li key={u.nodeId} className="text-[11.5px] leading-snug text-muted">
+                  <button onClick={() => onFocusNode(u.nodeId)} className="font-medium text-fg hover:text-accent">
+                    {u.label}
+                  </button>{" "}
+                  — {u.reason}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+
+      {/* Right: execution */}
+      <div className="min-h-0 overflow-y-auto p-3">
+        {!events.length && !running ? (
+          <div className="flex h-full flex-col items-center justify-center text-center">
+            <Play className="size-6 text-faint" />
+            <p className="mt-2 text-[13px] font-medium">Run your workflow for real</p>
+            <p className="mt-1 max-w-sm text-[12px] text-muted">
+              {missing.length ? `Add ${missing.map((m) => m.name).join(", ")} on the left to enable runs.` : "Each step streams in here as it executes, with tool calls, outputs and errors."}
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="space-y-1">
+              {ordered.map((id) => {
+                const n = nodes.find((x) => x.id === id);
+                const r = runs[id];
+                if (!n || !r) return null;
+                const calls = toolCalls.filter((t) => t.nodeId === id);
+                const Icon = { running: Loader2, success: Check, error: AlertCircle, skipped: MinusCircle, waiting: Pause }[r.status];
+                return (
+                  <div key={id} className="rounded-lg border border-line">
+                    <button onClick={() => onFocusNode(id)} className="flex w-full items-center gap-2 px-3 py-2 text-left">
+                      <Icon
+                        className={cn(
+                          "size-4 shrink-0",
+                          r.status === "running" && "animate-spin text-accent",
+                          r.status === "success" && "text-ok",
+                          r.status === "error" && "text-err",
+                          r.status === "skipped" && "text-faint",
+                          r.status === "waiting" && "text-warn",
+                        )}
+                      />
+                      <span className="text-[12.5px] font-medium">{n.data.label}</span>
+                      <span className="min-w-0 flex-1 truncate text-[11.5px] text-muted">{r.detail}</span>
+                      {r.durationMs !== undefined && <span className="font-mono text-[11px] text-faint">{(r.durationMs / 1000).toFixed(2)}s</span>}
+                    </button>
+                    {calls.length > 0 && (
+                      <div className="space-y-1 border-t border-line px-3 py-2">
+                        {calls.map((c, i) => (
+                          <div key={i} className="text-[11.5px]">
+                            <span className="inline-flex items-center gap-1 font-medium">
+                              <Wrench className="size-3 text-muted" /> {c.name}
+                            </span>
+                            <span className="ml-1.5 font-mono text-faint">{c.args}</span>
+                            {c.result && <div className="mt-0.5 line-clamp-2 pl-4 font-mono text-[11px] text-muted">→ {c.result}</div>}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {(r.error || (r.output && n.data.kind !== "logic.output" && n.data.kind !== "logic.input")) && (
+                      <div className={cn("border-t border-line px-3 py-2 text-[12px] leading-relaxed whitespace-pre-wrap", r.error ? "text-err" : "text-muted")}>
+                        {(r.error ?? r.output ?? "").slice(0, 1500)}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {needsCreds && (
+              <div className="rounded-lg border border-warn/40 bg-warn/5 p-3 text-[12.5px]">
+                <p className="font-medium text-warn">Missing credentials — nothing was executed.</p>
+                <ul className="mt-1 list-disc pl-5 text-muted">
+                  {needsCreds.missing.map((m) => (
+                    <li key={m.name}>
+                      <code className="font-mono">{m.name}</code> for {m.reason}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {pendingInterrupt && !running && (
+              <div className="rounded-xl border border-warn/40 bg-warn/5 p-3">
+                <div className="flex items-center gap-2 text-[13px] font-semibold">
+                  <Pause className="size-4 text-warn" /> {pendingInterrupt.question}
+                </div>
+                {pendingInterrupt.content && <div className="mt-2 max-h-48 overflow-y-auto rounded-lg bg-panel p-2.5 text-[12.5px] whitespace-pre-wrap text-muted">{pendingInterrupt.content}</div>}
+                <div className="mt-3 flex gap-2">
+                  <Button size="sm" variant="primary" onClick={() => run({ ...pendingInterrupt.resume, decision: "approved" })}>
+                    <Check /> Approve
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => run({ ...pendingInterrupt.resume, decision: "rejected" })}>
+                    <X /> Reject
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {fatal && !running && (
+              <div className="flex gap-2 rounded-lg border border-err/30 bg-err/5 p-3 text-[12.5px] text-err">
+                <AlertCircle className="mt-0.5 size-4 shrink-0" />
+                <span>{fatal.message}</span>
+              </div>
+            )}
+
+            {done && !running && (
+              <div className="rounded-xl border border-ok/30 bg-ok/5 p-3">
+                <div className="flex items-center justify-between text-[12px] font-semibold text-ok">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Check className="size-4" /> Completed
+                  </span>
+                  <span className="font-mono text-[11px] font-normal text-faint">{(done.durationMs / 1000).toFixed(2)}s</span>
+                </div>
+                <div className="mt-2 text-[13px] leading-relaxed whitespace-pre-wrap">{done.output || <span className="text-muted">(no text output)</span>}</div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function LogsTab({ events, onFocusNode }: { events: RunEvent[]; onFocusNode: (id: string) => void }) {
+  const nodes = useBuilder((s) => s.nodes);
+  const start = events.find((e) => e.type === "start");
+  const t0 = start && start.type === "start" ? start.at : 0;
+  if (!events.length) return <p className="p-6 text-center text-[12.5px] text-muted">Run a test to see execution logs.</p>;
+  const label = (id?: string) => nodes.find((n) => n.id === id)?.data.label ?? id;
+  return (
+    <div className="h-full overflow-y-auto p-2 font-mono text-[11.5px]">
+      {events.map((e, i) => {
+        let text = "";
+        let tone = "text-muted";
+        let nodeId: string | undefined;
+        switch (e.type) {
+          case "start":
+            text = "run started";
+            break;
+          case "node_start":
+            text = `▶ ${e.label}`;
+            nodeId = e.nodeId;
+            tone = "text-fg";
+            break;
+          case "node_end":
+            text = `✓ ${label(e.nodeId)} (${e.durationMs}ms)${e.detail ? ` — ${e.detail}` : ""}${e.output ? ` → ${e.output.slice(0, 160).replace(/\s+/g, " ")}` : ""}`;
+            nodeId = e.nodeId;
+            tone = "text-ok";
+            break;
+          case "node_skip":
+            text = `– ${label(e.nodeId)} skipped: ${e.reason}`;
+            nodeId = e.nodeId;
+            break;
+          case "node_error":
+            text = `✗ ${label(e.nodeId)}: ${e.message}`;
+            nodeId = e.nodeId;
+            tone = "text-err";
+            break;
+          case "tool_call":
+            text = `  ↳ tool ${e.name}(${e.args})`;
+            nodeId = e.nodeId;
+            break;
+          case "log":
+            text = `${e.level.toUpperCase()} ${e.message}`;
+            nodeId = e.nodeId;
+            tone = e.level === "error" ? "text-err" : e.level === "warn" ? "text-warn" : "text-muted";
+            break;
+          case "interrupt":
+            text = `⏸ paused at ${label(e.nodeId)}: ${e.question}`;
+            tone = "text-warn";
+            break;
+          case "missing_credentials":
+            text = `missing credentials: ${e.missing.map((m) => m.name).join(", ")}`;
+            tone = "text-warn";
+            break;
+          case "done":
+            text = `run completed in ${e.durationMs}ms`;
+            tone = "text-ok";
+            break;
+          case "fatal":
+            text = `run failed: ${e.message}`;
+            tone = "text-err";
+            break;
+        }
+        const at = "at" in e && typeof e.at === "number" && t0 ? `+${((e.at - t0) / 1000).toFixed(2)}s` : "";
+        return (
+          <button key={i} onClick={() => nodeId && onFocusNode(nodeId)} className={cn("flex w-full gap-3 rounded px-2 py-0.5 text-left hover:bg-hover", tone)}>
+            <span className="w-14 shrink-0 text-faint">{at}</span>
+            <span className="break-all whitespace-pre-wrap">{text}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}

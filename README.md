@@ -1,36 +1,37 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# AgentsKit — Visual AI Agent Builder
 
-## Getting Started
+Design AI agents and multi-agent systems on a visual canvas, test them against real models, and export clean Node.js code built on **LangChain.js**, **LangGraph.js**, **Deep Agents** and **MCP**.
 
-First, run the development server:
+No sign-up — projects and history are stored locally in your browser.
+
+## Features
+
+- **Visual builder** (`/builder/:id`) — drag-and-drop canvas with typed connection points, undo/redo, copy/paste, multi-select, auto-arrange, mini-map, zoom/fit, autosave and keyboard shortcuts.
+- **47 components** across agents (createAgent, ReAct, tool-calling, supervisor, multi-agent, sub-agent, DeepAgent), models (OpenAI, Anthropic, Gemini, Groq, Mistral, Ollama), memory, tools, MCP, RAG, logic (routers, if/else, loops, parallel, human approval) and skills/plugins.
+- **Validation** — missing models, dangling branches, duplicate names, approvals without a checkpointer, unreachable nodes.
+- **Real test runs** — the `/api/run` route executes the workflow with LangChain on the server and streams node-by-node events, tool calls and errors. Components that can't run on a shared server (local files, databases, custom code, stdio MCP) are reported as skipped, never faked.
+- **Code export** — a modular ES-module project (`models.js`, `tools.js`, `mcp.js`, `memory.js`, `agents.js`, `graph.js`, `index.js`) with `package.json`, `.env.example` and README, downloadable as a zip.
+- **Templates, history and settings** — 8 editable templates, a local activity timeline, theme/editor preferences, and JSON backup/restore.
+
+## Development
 
 ```bash
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open http://localhost:3000.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Architecture
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+| Path | Responsibility |
+| --- | --- |
+| `lib/workflow/` | Graph data model, component registry, config schemas, validation |
+| `lib/codegen/` | Node.js code generation and syntax highlighting |
+| `lib/runtime/` | Server-side workflow execution (test runner) |
+| `lib/builder/` | Editor state (Zustand), undo/redo, auto-layout |
+| `lib/store/` | Local persistence for projects, history and settings |
+| `components/builder/` | Canvas nodes/edges, library, inspector, test panel, export dialog |
+| `app/` | Routes: `/`, `/dashboard`, `/agents`, `/templates`, `/history`, `/settings`, `/builder/[id]`, `/api/run` |
 
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+API keys entered for test runs stay in memory (or session storage if you opt in) and are never saved to projects or exported code.
