@@ -3,37 +3,38 @@
 @custom-variant dark (&:where(html, html *));
 
 :root {
-  /* One calm dark theme: soft graphite, never pure black, gentle contrast. */
-  --bg: #131418;
-  --panel: #191a1f;
-  --subtle: #1e1f25;
-  --hover: #24262d;
-  --line: #292b32;
-  --line-strong: #363842;
-  --fg: #e7e8ec;
-  --muted: #9a9caa;
-  --faint: #686a78;
-  --accent: #f07a45;
+  /* One restrained dark theme: warm neutral greys and a single clay accent. */
+  --bg: #1b1a18;
+  --panel: #22211f;
+  --subtle: #282724;
+  --hover: #2e2d2a;
+  --line: #33322e;
+  --line-strong: #42403b;
+  --fg: #ece9e1;
+  --muted: #a39f96;
+  --faint: #716e67;
+  --accent: #d97757;
   --accent-fg: #ffffff;
-  --accent-soft: #2b1e18;
-  --ok: #46c98a;
-  --warn: #eeb04f;
-  --err: #ef6f6f;
-  --canvas: #15161a;
-  --grid: #2a2c34;
-  --shadow: inset 0 1px 0 rgb(255 255 255 / 0.03), 0 1px 2px rgb(0 0 0 / 0.25), 0 6px 20px rgb(0 0 0 / 0.16);
-  --shadow-lg: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 4px 12px rgb(0 0 0 / 0.25), 0 18px 48px rgb(0 0 0 / 0.35);
+  --accent-soft: #3a2a23;
+  --ok: #7fb08a;
+  --warn: #d4a55a;
+  --err: #d9705f;
+  --canvas: #1e1d1b;
+  --grid: #34332f;
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.2);
+  --shadow-lg: 0 12px 32px rgb(0 0 0 / 0.35);
 
-  --cat-agents: #a08cff;
-  --cat-graph: #8796ff;
-  --cat-middleware: #f59a5c;
-  --cat-models: #5bb8f0;
-  --cat-memory: #eeb04f;
-  --cat-tools: #4cc99a;
-  --cat-mcp: #ee78b0;
-  --cat-rag: #45c4d8;
-  --cat-logic: #949eb0;
-  --cat-skills: #a6cf55;
+  /* Component categories share the neutral palette; icons tell them apart. */
+  --cat-agents: #c9c4b9;
+  --cat-graph: #c9c4b9;
+  --cat-middleware: #c9c4b9;
+  --cat-models: #c9c4b9;
+  --cat-memory: #c9c4b9;
+  --cat-tools: #c9c4b9;
+  --cat-mcp: #c9c4b9;
+  --cat-rag: #c9c4b9;
+  --cat-logic: #c9c4b9;
+  --cat-skills: #c9c4b9;
   color-scheme: dark;
 }
 
@@ -71,46 +72,30 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* ───────── premium surfaces */
-/* A card: soft top-lit gradient, hairline border and a faint inner highlight. */
+/* ───────── surfaces: flat panel, hairline border */
 .surface {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--panel) 100%, white 2.5%), var(--panel));
+  background: var(--panel);
   border: 1px solid var(--line);
-  box-shadow: var(--shadow);
 }
 .surface-hover {
-  transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+  transition: border-color 150ms ease, background 150ms ease;
 }
 .surface-hover:hover {
   border-color: var(--line-strong);
-  box-shadow: var(--shadow-lg);
-  transform: translateY(-1px);
+  background: var(--subtle);
 }
-/* Soft accent glow behind hero areas. */
-.glow {
-  background:
-    radial-gradient(60% 50% at 50% 0%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 70%),
-    radial-gradient(40% 40% at 85% 10%, color-mix(in srgb, var(--cat-agents) 10%, transparent), transparent 70%);
-}
-.text-gradient {
-  background: linear-gradient(180deg, var(--fg), color-mix(in srgb, var(--fg) 62%, var(--bg)));
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-.text-gradient-accent {
-  background: linear-gradient(90deg, #f6a272, var(--accent) 45%, #e9658a);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-/* Small icon tile used on cards. */
 .icon-chip {
   display: grid;
   place-items: center;
-  border-radius: 10px;
-  background: linear-gradient(180deg, color-mix(in srgb, currentColor 18%, transparent), color-mix(in srgb, currentColor 8%, transparent));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 8px;
+  background: var(--subtle);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.font-display {
+  font-family: var(--font-display), Georgia, serif;
+  font-weight: 400;
+  letter-spacing: -0.015em;
 }
 
 ::selection {
@@ -197,11 +182,11 @@ select:focus-visible {
 }
 
 /* ───────── syntax highlighting */
-.tok-k { color: #f5a07a; }
-.tok-s { color: #8fd6a0; }
-.tok-n { color: #c3aefc; }
+.tok-k { color: #d97757; }
+.tok-s { color: #b5c99a; }
+.tok-n { color: #d4b98c; }
 .tok-c { color: var(--faint); font-style: italic; }
-.tok-f { color: #86c5f2; }
+.tok-f { color: #e2ded5; }
 .tok-p { color: var(--muted); }
 
 .dot-grid {

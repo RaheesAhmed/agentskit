@@ -177,7 +177,7 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
       {def.flowIn && <Handle type="target" position={Position.Left} id="in" title="Input" />}
 
       <div className="flex items-start gap-2.5 p-3 pb-2.5">
-        <div className="grid size-8 shrink-0 place-items-center rounded-[9px] text-white" style={{ background: color }}>
+        <div className={cn("grid size-8 shrink-0 place-items-center rounded-lg border border-line bg-subtle", def.category === "agents" ? "text-accent" : "text-muted")}>
           <NodeIcon name={def.icon} className="size-4" />
         </div>
         <div className="min-w-0 flex-1">
@@ -189,7 +189,7 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
               </span>
             )}
           </div>
-          <div className="mt-0.5 text-[11px] font-medium" style={{ color }}>
+          <div className="mt-0.5 text-[11px] text-faint">
             {data.label === def.label ? cat.label : def.label}
           </div>
         </div>

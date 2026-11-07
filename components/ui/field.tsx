@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 const width = (className?: string) => (/(^|\s)w-/.test(className ?? "") ? "" : "w-full");
 
 const base =
-  "rounded-lg border border-line bg-bg/60 shadow-[inset_0_1px_2px_rgb(0_0_0/0.18)] px-3 text-sm text-fg placeholder:text-faint transition-colors hover:border-line-strong focus:border-accent focus:outline-none focus:ring-[3px] focus:ring-accent/15 disabled:opacity-60";
+  "rounded-lg border border-line bg-bg px-3 text-sm text-fg placeholder:text-faint transition-colors hover:border-line-strong focus:border-accent focus:outline-none focus:ring-[3px] focus:ring-accent/15 disabled:opacity-60";
 
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(function Input({ className, ...p }, ref) {
   return <input ref={ref} className={cn(base, width(className), "h-9", className)} {...p} />;
