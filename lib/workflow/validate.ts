@@ -175,6 +175,13 @@ export function validateWorkflow(wf: Workflow): ValidationResult {
     );
   }
 
+  // Tool approvals pause the run too.
+  if (wf.nodes.some((n) => n.type === "middleware.humanInTheLoop" && used.has(n.id)) && !hasCheckpointer) {
+    wf.nodes
+      .filter((n) => n.type === "middleware.humanInTheLoop")
+      .forEach((n) => add("error", `${n.data.label} pauses the agent, which needs memory to resume.`, n.id, "Attach Checkpoint or Conversation memory to an agent."));
+  }
+
   // Cycles without a loop node can run forever.
   if (hasCycleWithoutLoop(g)) add("warning", "The flow contains a cycle without a Loop node. LangGraph's recursion limit will stop it.");
 

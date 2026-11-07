@@ -595,6 +595,78 @@ export const ${name} = [
     return dyn.length ? literal.slice(0, -1) + dyn.join("") + "`" : literal;
   };
 
+  /** Code for one middleware component (null when it belongs elsewhere, e.g. DeepAgent approvals). */
+  const middlewareExpr = (mw: WorkflowNode, owner: WorkflowNode): string | null => {
+    const c = mw.data.config;
+    const L = (name: string) => aImports.add("langchain", name);
+    const num = (v: unknown) => (v === "" || v === undefined || v === null ? undefined : Number(v));
+    const obj = (o: Record<string, unknown>) => {
+      const entries = Object.entries(o).filter(([, v]) => v !== undefined && v !== "" && !(Array.isArray(v) && !v.length));
+      return entries.length ? `{ ${entries.map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join(", ")} }` : "";
+    };
+    switch (mw.type) {
+      case "middleware.humanInTheLoop": {
+        if (owner.type === "agent.deep") return null;
+        L("humanInTheLoopMiddleware");
+        const decisions = ["approve", c.allowEdit ? "edit" : "", c.allowReject !== false ? "reject" : ""].filter(Boolean);
+        const tools = ((c.tools as string[]) ?? []).filter(Boolean);
+        return `humanInTheLoopMiddleware({\n  interruptOn: {\n${tools.map((t) => `    ${JSON.stringify(t)}: { allowedDecisions: ${JSON.stringify(decisions)} },`).join("\n")}\n  },\n})`;
+      }
+      case "middleware.pii":
+        L("piiMiddleware");
+        return `piiMiddleware(${str(c.piiType || "email")}, ${obj({ strategy: c.strategy || "redact", applyToInput: !!c.applyToInput, applyToOutput: !!c.applyToOutput, applyToToolResults: !!c.applyToToolResults }) || "{}"})`;
+      case "middleware.moderation":
+        L("openAIModerationMiddleware");
+        env.set("OPENAI_API_KEY", "OpenAI API key (moderation)");
+        deps.add("@langchain/openai");
+        return `openAIModerationMiddleware({ model: "gpt-5.4-mini", checkInput: ${!!c.checkInput}, checkOutput: ${!!c.checkOutput}, checkToolResults: ${!!c.checkToolResults}, exitBehavior: ${str(c.exitBehavior || "end")} })`;
+      case "middleware.modelCallLimit":
+        L("modelCallLimitMiddleware");
+        return `modelCallLimitMiddleware(${obj({ runLimit: num(c.runLimit), threadLimit: num(c.threadLimit), exitBehavior: c.exitBehavior || "end" })})`;
+      case "middleware.toolCallLimit":
+        L("toolCallLimitMiddleware");
+        return `toolCallLimitMiddleware(${obj({ toolName: c.toolName || undefined, runLimit: num(c.runLimit), threadLimit: num(c.threadLimit), exitBehavior: c.exitBehavior || "end" })})`;
+      case "middleware.contextEditing":
+        L("contextEditingMiddleware");
+        L("ClearToolUsesEdit");
+        return `contextEditingMiddleware({ edits: [new ClearToolUsesEdit({ trigger: { tokens: ${num(c.triggerTokens) ?? 100000} }, keep: { messages: ${num(c.keep) ?? 3} } })] })`;
+      case "middleware.toolRetry":
+      case "middleware.modelRetry": {
+        const fn = mw.type === "middleware.toolRetry" ? "toolRetryMiddleware" : "modelRetryMiddleware";
+        L(fn);
+        return `${fn}(${obj({ maxRetries: num(c.maxRetries), initialDelayMs: num(c.initialDelayMs), backoffFactor: num(c.backoffFactor) })})`;
+      }
+      case "middleware.modelFallback": {
+        L("modelFallbackMiddleware");
+        const backups = g.slot(mw.id, "models").map((m) => `models.${v(m, "_model")}`);
+        if (backups.length) needs.models = true;
+        return `modelFallbackMiddleware(${backups.join(", ")})`;
+      }
+      case "middleware.todoList":
+        L("todoListMiddleware");
+        return "todoListMiddleware()";
+      case "middleware.toolSelector": {
+        L("llmToolSelectorMiddleware");
+        const picker = modelOf(mw);
+        const opts = [num(c.maxTools) !== undefined ? `maxTools: ${num(c.maxTools)}` : "", ((c.alwaysInclude as string[]) ?? []).filter(Boolean).length ? `alwaysInclude: ${JSON.stringify(((c.alwaysInclude as string[]) ?? []).filter(Boolean))}` : "", picker ? `model: ${picker}` : ""].filter(Boolean);
+        if (picker) needs.models = true;
+        return `llmToolSelectorMiddleware({ ${opts.join(", ")} })`;
+      }
+      case "middleware.anthropicCache":
+        L("anthropicPromptCachingMiddleware");
+        return "anthropicPromptCachingMiddleware()";
+      case "middleware.custom": {
+        L("createMiddleware");
+        const hook = (key: string) => {
+          const body = String(c[key] ?? "").trim();
+          return body && body !== "return undefined;" ? `  ${key}: async (state) => {\n${indent(body, 4)}\n  },` : "";
+        };
+        return `createMiddleware({\n  name: ${str(toIdent(String(c.name || "custom")))},\n${[hook("beforeModel"), hook("afterModel")].filter(Boolean).join("\n")}\n})`;
+      }
+    }
+    return null;
+  };
+
   const middlewareFor = (n: WorkflowNode) => {
     const mw: string[] = [];
     if (n.type === "agent.toolCalling" && n.data.config.toolCallLimit) {
@@ -606,7 +678,20 @@ export const ${name} = [
       aImports.add("langchain", "summarizationMiddleware");
       mw.push(`summarizationMiddleware({\n  model: ${modelOf(st) ?? modelOf(n) ?? (n.type === "agent.sub" ? subParentModel(n) : undefined) ?? missingModel},\n  trigger: { tokens: ${Number(cfg(st, "triggerTokens", 4000))} },\n  keep: { messages: ${Number(cfg(st, "keepMessages", 20))} },\n})`);
     }
+    for (const m of g.slot(n.id, "middleware")) {
+      const expr = middlewareExpr(m, n);
+      if (expr) mw.push(expr);
+    }
     return mw;
+  };
+  /** DeepAgents take tool approvals as `interruptOn`. */
+  const deepInterruptOn = (n: WorkflowNode) => {
+    const entries: string[] = [];
+    for (const m of g.slot(n.id, "middleware").filter((x) => x.type === "middleware.humanInTheLoop")) {
+      const decisions = ["approve", m.data.config.allowEdit ? "edit" : "", m.data.config.allowReject !== false ? "reject" : ""].filter(Boolean);
+      for (const t of ((m.data.config.tools as string[]) ?? []).filter(Boolean)) entries.push(`    ${JSON.stringify(t)}: { allowedDecisions: ${JSON.stringify(decisions)} },`);
+    }
+    return entries.length ? `\n  interruptOn: {\n${entries.join("\n")}\n  },` : "";
   };
   const usesStore = (n: WorkflowNode) => g.slot(n.id, "memory").some((m) => m.type === "memory.longTerm");
   const subParentModel = (s: WorkflowNode) => modelOf(s) ?? (g.consumers(s.id)[0] ? modelOf(g.consumers(s.id)[0]) : undefined);
@@ -639,7 +724,6 @@ export const ${name} = [
     subRemembers(s) ? `, { configurable: { thread_id: \`\${${parentConfig}?.configurable?.thread_id ?? "default"}:${toIdent(cfg(s, "name", s.data.label))}\` } }` : "";
 
   let deepImports = false;
-  let fsBackend = false;
   for (const a of agentNodes) {
     const model = modelOf(a);
     if (model) needs.models = true;
@@ -651,12 +735,12 @@ export const ${name} = [
     if (a.type === "agent.deep") {
       deps.add("deepagents");
       deepImports = true;
-      const disk = cfg(a, "backend", "state") === "disk";
-      if (disk) fsBackend = true;
+      const backendKind = cfg(a, "backend", "state");
+      const onDisk = backendKind === "disk" || backendKind === "shell";
       const subs = g.slot(a.id, "agents").filter((s) => s.type === "agent.sub");
       const skillNodes = g.slot(a.id, "skills");
       const skillPaths: string[] = [];
-      if (disk) {
+      if (onDisk || backendKind === "store") {
         if (skillNodes.some((s) => s.type === "skill.add")) skillPaths.push("/skills/");
         skillNodes.filter((s) => s.type === "skill.directory").forEach((s) => skillPaths.push(cfg(s, "path", "/skills/")));
       }
@@ -664,11 +748,34 @@ export const ${name} = [
         const srefs = toolRefs(s);
         noteRefs(srefs);
         const m = modelOf(s);
-        return `{\n      name: ${str(cfg(s, "name", s.data.label))},\n      description: ${str(cfg(s, "description", ""))},\n      systemPrompt: ${indent(promptOf(s, { inlineSkills: true }), 6).trim()},\n      tools: [${srefs.join(", ")}],${m ? `\n      model: ${m},` : ""}\n    }`;
+        const smw = middlewareFor(s);
+        return `{\n      name: ${str(cfg(s, "name", s.data.label))},\n      description: ${str(cfg(s, "description", ""))},\n      systemPrompt: ${indent(promptOf(s, { inlineSkills: true }), 6).trim()},\n      tools: [${srefs.join(", ")}],${m ? `\n      model: ${m},` : ""}${smw.length ? `\n      middleware: [${smw.map((x) => indent(x, 8).trim()).join(", ")}],` : ""}\n    }`;
       });
+      let backend = "";
+      const rootDir = str(cfg(a, "rootDir", "./workspace"));
+      if (backendKind === "disk") {
+        aImports.add("deepagents", "FilesystemBackend");
+        backend = `new FilesystemBackend({ rootDir: ${rootDir}, virtualMode: true })`;
+      } else if (backendKind === "shell") {
+        aImports.add("deepagents", "LocalShellBackend");
+        warnings.push(`${a.data.label} uses a local shell backend: it can run commands on the machine that runs the agent. Only run it somewhere you trust.`);
+        backend = `new LocalShellBackend({ rootDir: ${rootDir}, virtualMode: true })`;
+      } else if (backendKind === "store") {
+        aImports.add("deepagents", "StoreBackend");
+        backend = `new StoreBackend({ store: ${store ?? `${v(a, "_store")}`} })`;
+        if (!store) {
+          aImports.add("@langchain/langgraph", "InMemoryStore");
+          aLines.push(`// Persistent file store for ${a.data.label} (swap for a database-backed store in production)\nconst ${v(a, "_store")} = new InMemoryStore();`);
+        } else needs.memory = true;
+      }
+      const memoryFiles = (cfg<string[]>(a, "memoryFiles", []) ?? []).filter(Boolean);
+      const protectedPaths = (cfg<string[]>(a, "protectedPaths", []) ?? []).filter(Boolean);
+      const mw = middlewareFor(a);
+      const structured = (cfg<ParamDef[]>(a, "structured", []) ?? []).filter((f) => f.name);
       aLines.push(
-        `// ${a.data.label}: planning, virtual filesystem, sub-agents${skillPaths.length ? " and skills" : ""}\nexport const ${varName} = createDeepAgent({\n  name: ${str(name)},\n  model: ${model ?? missingModel},\n  systemPrompt: ${promptOf(a, { inlineSkills: !disk })},\n  tools: [${refs.join(", ")}],${subSpecs.length ? `\n  subagents: [\n    ${subSpecs.join(",\n    ")},\n  ],` : ""}${disk ? `\n  backend: new FilesystemBackend({ rootDir: ${str(cfg(a, "rootDir", "./workspace"))}, virtualMode: true }),` : ""}${skillPaths.length ? `\n  skills: ${JSON.stringify(skillPaths)},` : ""}\n});`,
+        `// ${a.data.label}: planning, files, sub-agents${skillPaths.length ? ", skills" : ""}${memoryFiles.length ? ", memory" : ""}\nexport const ${varName} = createDeepAgent({\n  name: ${str(name)},\n  model: ${model ?? missingModel},\n  systemPrompt: ${promptOf(a, { inlineSkills: !skillPaths.length })},\n  tools: [${refs.join(", ")}],${subSpecs.length ? `\n  subagents: [\n    ${subSpecs.join(",\n    ")},\n  ],` : ""}${backend ? `\n  backend: ${backend},` : ""}${skillPaths.length ? `\n  skills: ${JSON.stringify(skillPaths)},` : ""}${memoryFiles.length ? `\n  memory: ${JSON.stringify(memoryFiles)},` : ""}${protectedPaths.length ? `\n  permissions: [{ operations: ["write"], paths: ${JSON.stringify(protectedPaths)}, mode: "deny" }],` : ""}${mw.length ? `\n  middleware: [\n    ${mw.map((m) => indent(m, 4).trim()).join(",\n    ")},\n  ],` : ""}${deepInterruptOn(a)}${structured.length ? `\n  responseFormat: ${indent(zodFor(structured), 2).trim()},` : ""}\n});`,
       );
+      if (structured.length) aImports.addRaw(`import * as z from "zod";`);
       continue;
     }
     aImports.add("langchain", "createAgent");
@@ -689,14 +796,13 @@ export const ${name} = [
       toolList = [...refs, ...delegates];
     }
     if (usesStore(a) && store) needs.memory = true;
+    const structuredFields = (cfg<ParamDef[]>(a, "structured", []) ?? []).filter((f) => f.name);
+    if (structuredFields.length) aImports.addRaw(`import * as z from "zod";`);
     aLines.push(
-      `// ${a.data.label}${a.type === "agent.supervisor" ? ": delegates to sub-agents exposed as tools" : ""}\nexport const ${varName} = createAgent({\n  name: ${str(name)},\n  model: ${model ?? missingModel},\n  tools: [${toolList.length > 1 || toolList.some((t) => t.includes("\n")) ? `\n    ${toolList.join(",\n    ")},\n  ` : toolList.join("")}],\n  systemPrompt: ${promptOf(a, { inlineSkills: true })},${mw.length ? `\n  middleware: [\n    ${mw.map((m) => indent(m, 4).trim()).join(",\n    ")},\n  ],` : ""}${usesStore(a) && store ? `\n  store: ${store},` : ""}\n});`,
+      `// ${a.data.label}${a.type === "agent.supervisor" ? ": delegates to sub-agents exposed as tools" : ""}\nexport const ${varName} = createAgent({\n  name: ${str(name)},\n  model: ${model ?? missingModel},\n  tools: [${toolList.length > 1 || toolList.some((t) => t.includes("\n")) ? `\n    ${toolList.join(",\n    ")},\n  ` : toolList.join("")}],\n  systemPrompt: ${promptOf(a, { inlineSkills: true })},${mw.length ? `\n  middleware: [\n    ${mw.map((m) => indent(m, 4).trim()).join(",\n    ")},\n  ],` : ""}${usesStore(a) && store ? `\n  store: ${store},` : ""}${structuredFields.length ? `\n  responseFormat: ${indent(zodFor(structuredFields), 2).trim()},` : ""}\n});`,
     );
   }
-  if (deepImports) {
-    aImports.add("deepagents", "createDeepAgent");
-    if (fsBackend) aImports.add("deepagents", "FilesystemBackend");
-  }
+  if (deepImports) aImports.add("deepagents", "createDeepAgent");
   if (needs.models) aImports.addRaw(`import * as models from "./models.js";`);
   if (needs.tools) aImports.addRaw(`import * as tools from "./tools.js";`);
   if (needs.mcp) aImports.add("./mcp.js", "mcpTools");
@@ -900,7 +1006,7 @@ ${N(fn)} async (state) => {
           const all = cfg(n, "outputMode", "last") === "all";
           const recursion = n.type === "agent.react" ? Number(cfg(n, "maxIterations", 0)) : 0;
           nodeFns.push(
-            `// ${n.data.label}\n${N(fn)} async (state) => {\n  const result = await agents.${v(n, "_agent")}.invoke({ messages: state.messages }${recursion ? `, { recursionLimit: ${recursion * 2 + 1} }` : ""});\n  return { messages: ${all ? "result.messages.slice(state.messages.length)" : "result.messages.slice(-1)"} };\n};`,
+            `// ${n.data.label}\n${N(fn)} async (state) => {\n  const result = await agents.${v(n, "_agent")}.invoke({ messages: state.messages }${recursion ? `, { recursionLimit: ${recursion * 2 + 1} }` : ""});\n  return { messages: ${all ? "result.messages.slice(state.messages.length)" : "result.messages.slice(-1)"}${(cfg<ParamDef[]>(n, "structured", []) ?? []).some((f) => f.name) ? ", ...result.structuredResponse" : ""} };\n};`,
           );
         }
     }
@@ -992,14 +1098,14 @@ ${builder.join("\n")}
   // ── index
   const sample = inputNode ? cfg(inputNode, "sample", "Hello!") : "Hello!";
   const outFormat = g.outputs()[0] ? cfg(g.outputs()[0], "format", "text") : "text";
-  const hasApproval = flow.some((n) => n.type === "logic.approval");
+  const hasApproval = flow.some((n) => n.type === "logic.approval") || nodes.some((n) => n.type === "middleware.humanInTheLoop");
   const hasDb = nodes.some((n) => n.type === "tool.database");
-  const pendingExpr = ts ? `(result as { __interrupt__?: { value: { question: string; content: string } }[] }).__interrupt__` : `result.__interrupt__`;
+  const pendingExpr = ts ? `(result as { __interrupt__?: { value: Pending }[] }).__interrupt__` : `result.__interrupt__`;
   const indexFile = `import "dotenv/config";
 import { randomUUID } from "node:crypto";
 ${hasApproval ? `import readline from "node:readline/promises";\nimport { Command } from "@langchain/langgraph";\n` : ""}import { graph } from "./graph.js";
 ${checkpointer ? `import { DEFAULT_THREAD_ID } from "./memory.js";\n` : ""}${mcpServers.length ? `import { mcp } from "./mcp.js";\n` : ""}
-const input = process.argv.slice(2).join(" ") || ${str(sample)};
+${hasApproval && ts ? `type Pending = {\n  question?: string;\n  content?: string;\n  actionRequests?: { name: string; args: unknown }[];\n};\n\n` : ""}const input = process.argv.slice(2).join(" ") || ${str(sample)};
 const config = { configurable: { thread_id: ${checkpointer ? "process.env.THREAD_ID ?? DEFAULT_THREAD_ID" : "randomUUID()"} } };
 
 async function main() {
@@ -1007,13 +1113,25 @@ async function main() {
 ${
   hasApproval
     ? `
-  // Human approval: answer each interrupt in the terminal.
+  // Human approval: answer each pause in the terminal.
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   for (let pending = ${pendingExpr}; pending?.length; pending = ${pendingExpr}) {
-    const { question, content } = pending[0].value;
-    console.log(\`\\n\${content}\\n\`);
-    const answer = await rl.question(\`\${question} (yes/no) \`);
-    result = await graph.invoke(new Command({ resume: answer }), config);
+    const value = pending[0].value;
+    if (value.actionRequests) {
+      // An agent wants to run tools that need approval (humanInTheLoopMiddleware).
+      const decisions = [];
+      for (const action of value.actionRequests) {
+        console.log(\`\\nThe agent wants to run \${action.name}(\${JSON.stringify(action.args)})\`);
+        const answer = await rl.question("Approve? (yes/no) ");
+        decisions.push(/^y/i.test(answer.trim()) ? { type: "approve" } : { type: "reject", message: "The reviewer rejected this action. Do not retry it." });
+      }
+      result = await graph.invoke(new Command({ resume: { decisions } }), config);
+    } else {
+      // A Human Approval step in the workflow.
+      console.log(\`\\n\${value.content}\\n\`);
+      const answer = await rl.question(\`\${value.question} (yes/no) \`);
+      result = await graph.invoke(new Command({ resume: answer }), config);
+    }
   }
   rl.close();
 `

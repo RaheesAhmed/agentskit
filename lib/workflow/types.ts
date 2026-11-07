@@ -11,7 +11,8 @@ export type PortKind =
   | "mcp"
   | "documents"
   | "embeddings"
-  | "vectorstore";
+  | "vectorstore"
+  | "middleware";
 
 export type CategoryId =
   | "agents"
@@ -22,7 +23,8 @@ export type CategoryId =
   | "mcp"
   | "rag"
   | "logic"
-  | "skills";
+  | "skills"
+  | "middleware";
 
 export type FieldType =
   | "text"
