@@ -2,7 +2,7 @@
 
 import { memo } from "react";
 import { Handle, Position, useConnection, type NodeProps } from "@xyflow/react";
-import { Check, Loader2, AlertCircle, Pause, MinusCircle } from "lucide-react";
+import { Check, Loader2, AlertCircle, Pause, MinusCircle, Plus } from "lucide-react";
 import { getComponent, categoryOf, flowOutputs, providerInfo } from "@/lib/workflow/registry";
 import { useBuilder, findCompatibleConnection, type AkNode } from "@/lib/builder/store";
 import { NodeIcon } from "../ui/node-icon";
@@ -101,6 +101,29 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
       else dropDimmed = true;
     }
   }
+  // Which handles already have connections (as a stable string for memoisation).
+  const wired = useBuilder((s) =>
+    s.edges
+      .filter((e) => e.source === id || e.target === id)
+      .map((e) => (e.source === id ? `o:${e.sourceHandle}` : `i:${e.targetHandle}`))
+      .sort()
+      .join(","),
+  );
+  const isWired = (key: string) => wired.split(",").includes(key);
+
+  /** Opens the component picker anchored to the clicked "+" button. */
+  const quickAdd = (e: React.MouseEvent, mode: "flow" | "slot", handle: string, kind?: string, index = 0) => {
+    e.stopPropagation();
+    const self = useBuilder.getState().nodes.find((n) => n.id === id);
+    if (!self) return;
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const position =
+      mode === "flow"
+        ? { x: self.position.x + 360, y: self.position.y + index * 170 }
+        : { x: self.position.x - 140 + index * 150, y: self.position.y + 260 };
+    useBuilder.getState().openPicker({ x: r.right + 8, y: r.top - 12, mode, nodeId: id, handle, kind: kind as never, position });
+  };
+
   if (!def || !cat) return <div className="rounded-lg border border-err bg-panel p-3 text-xs text-err">Unknown component: {data.kind}</div>;
   const outs = flowOutputs(data.kind, data.config);
   const slots = def.slots ?? [];
@@ -186,11 +209,17 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
             <div key={h.id} className="relative flex h-5 items-center justify-end text-[11px] font-medium text-muted">
               {h.label}
               <Handle type="source" position={Position.Right} id={h.id} className="!-right-[12px]" style={{ top: "50%" }} />
+              {!isWired(`o:${h.id}`) && <FlowPlus offset={12} onClick={(e) => quickAdd(e, "flow", h.id, undefined, outs.findIndex((o) => o.id === h.id))} />}
             </div>
           ))}
         </div>
       )}
       {outs.length === 1 && <Handle type="source" position={Position.Right} id={outs[0].id} title="Next step" />}
+      {outs.length === 1 && !isWired(`o:${outs[0].id}`) && (
+        <div className="absolute top-1/2 right-0 -translate-y-1/2">
+          <FlowPlus offset={0} onClick={(e) => quickAdd(e, "flow", outs[0].id)} />
+        </div>
+      )}
 
       {slots.length > 0 && (
         <div className="relative flex border-t border-line">
@@ -202,10 +231,39 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
               {slot.label}
               {slot.required && <span className="text-accent">*</span>}
               <Handle type="target" position={Position.Bottom} id={slot.id} className="slot-handle" style={{ left: "50%" }} />
+              {(!isWired(`i:${slot.id}`) || slot.multiple) && (
+                <div className={cn("absolute top-full left-1/2 flex -translate-x-1/2 flex-col items-center", isWired(`i:${slot.id}`) && "opacity-0 transition-opacity group-hover:opacity-100")}>
+                  <span className="h-3 w-px bg-line-strong" />
+                  <button
+                    className="nodrag nopan grid size-[22px] place-items-center rounded-md border border-line-strong bg-panel text-muted shadow-soft transition-colors hover:border-accent hover:bg-accent hover:text-white"
+                    onClick={(e) => quickAdd(e, "slot", slot.id, slot.kind, slots.indexOf(slot))}
+                    aria-label={`Add ${slot.label}`}
+                    title={`Add ${(slot.label ?? slot.kind).toLowerCase()}`}
+                  >
+                    <Plus className="size-3.5" />
+                  </button>
+                </div>
+              )}
             </div>
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+function FlowPlus({ onClick, offset }: { onClick: (e: React.MouseEvent) => void; offset: number }) {
+  return (
+    <div className="absolute top-1/2 flex -translate-y-1/2 items-center" style={{ left: `calc(100% + ${offset + 6}px)` }}>
+      <span className="h-px w-4 bg-line-strong" />
+      <button
+        className="nodrag nopan grid size-[22px] place-items-center rounded-md border border-line-strong bg-panel text-muted shadow-soft transition-colors hover:border-accent hover:bg-accent hover:text-white"
+        onClick={onClick}
+        aria-label="Add next step"
+        title="Add next step"
+      >
+        <Plus className="size-3.5" />
+      </button>
     </div>
   );
 }

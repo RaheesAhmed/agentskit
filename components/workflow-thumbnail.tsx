@@ -32,8 +32,13 @@ export function WorkflowThumbnail({ workflow, className }: { workflow: Workflow;
         const y1 = resource ? a.y : a.y + h / 2;
         const x2 = resource ? b.x + w / 2 : b.x;
         const y2 = resource ? b.y + h : b.y + h / 2;
-        const d = resource ? `M${x1},${y1} C${x1},${(y1 + y2) / 2} ${x2},${(y1 + y2) / 2} ${x2},${y2}` : `M${x1},${y1} C${(x1 + x2) / 2},${y1} ${(x1 + x2) / 2},${y2} ${x2},${y2}`;
-        return <path key={e.id} d={d} fill="none" stroke="var(--line-strong)" strokeWidth={1} strokeDasharray={resource ? "2 2" : undefined} />;
+        // Same visual language as the canvas: right-angle routes, resources tinted by type.
+        const midY = (y1 + y2) / 2;
+        const midX = (x1 + x2) / 2;
+        const d = resource ? `M${x1},${y1} V${midY} H${x2} V${y2}` : `M${x1},${y1} H${midX} V${y2} H${x2}`;
+        const src = workflow.nodes.find((n) => n.id === e.source);
+        const stroke = resource ? (categoryOf(src?.type ?? "")?.color ?? "var(--line-strong)") : "var(--line-strong)";
+        return <path key={e.id} d={d} fill="none" stroke={stroke} strokeOpacity={resource ? 0.55 : 1} strokeWidth={1} strokeLinejoin="round" />;
       })}
       {nodes.map((n) => {
         const p = pos.get(n.id)!;

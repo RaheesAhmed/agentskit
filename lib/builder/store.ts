@@ -44,6 +44,20 @@ interface Snapshot {
   edges: AkEdge[];
 }
 
+/** Where the component picker was opened from, and what it should connect to. */
+export interface PickerRequest {
+  /** Screen position to anchor the picker */
+  x: number;
+  y: number;
+  /** "flow": add the next step after `nodeId`'s `handle`; "slot": fill `nodeId`'s resource slot; "free": just add */
+  mode: "flow" | "slot" | "free";
+  nodeId?: string;
+  handle?: string;
+  kind?: PortKind;
+  /** Canvas position for the new node */
+  position: { x: number; y: number };
+}
+
 interface BuilderState {
   projectId: string | null;
   projectName: string;
@@ -59,6 +73,8 @@ interface BuilderState {
   runEvents: RunEvent[];
   activeEdges: string[];
   highlight: string | null;
+  picker: PickerRequest | null;
+  openPicker: (p: PickerRequest | null) => void;
 
   load: (projectId: string, name: string, wf: Workflow) => void;
   setName: (name: string) => void;
@@ -178,6 +194,8 @@ export const useBuilder = create<BuilderState>((set, get) => ({
   runEvents: [],
   activeEdges: [],
   highlight: null,
+  picker: null,
+  openPicker: (p) => set({ picker: p }),
 
   load: (projectId, name, wf) =>
     set({

@@ -71,7 +71,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <p className="mt-1 text-[12px] leading-relaxed text-muted">Projects are saved in this browser. Export them from Settings to back up.</p>
         </div>
         <div className="flex items-center justify-between px-1">
-          <span className="text-[11px] text-faint">v0.1 · MVP</span>
+          <span className="text-[11px] text-faint">v1.0</span>
           <ThemeToggle />
         </div>
       </div>
