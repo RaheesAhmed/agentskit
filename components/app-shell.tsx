@@ -53,10 +53,10 @@ export function AppShell({ children }: { children: ReactNode }) {
               aria-current={active ? "page" : undefined}
               className={cn(
                 "flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[13.5px] font-medium transition-colors [&_svg]:size-4",
-                active ? "bg-white/[0.06] text-fg shadow-[inset_0_0_0_1px_rgb(255_255_255/0.05)]" : "text-muted hover:bg-white/[0.04] hover:text-fg",
+                active ? "bg-hover text-fg" : "text-muted hover:bg-hover/60 hover:text-fg",
               )}
             >
-              <item.icon className={active ? "text-accent" : ""} />
+              <item.icon strokeWidth={1.75} />
               {item.label}
             </Link>
           );
@@ -65,7 +65,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <div className="mt-auto space-y-3 p-3">
         <div className="surface rounded-xl p-3">
           <div className="flex items-center gap-2 text-[13px] font-medium">
-            <BookOpen className="size-4 text-accent" /> Local-first
+            <BookOpen className="size-4 text-muted" /> Local-first
           </div>
           <p className="mt-1 text-[12px] leading-relaxed text-muted">Projects are saved in this browser. Export them from Settings to back up.</p>
         </div>
@@ -76,11 +76,11 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   return (
     <div className="flex min-h-screen">
-      <aside className="sticky top-0 hidden h-screen w-60 shrink-0 border-r border-line bg-[color-mix(in_srgb,var(--bg),black_12%)] lg:block">{sidebar}</aside>
+      <aside className="sticky top-0 hidden h-screen w-60 shrink-0 border-r border-line bg-[#181715] lg:block">{sidebar}</aside>
       {mobileOpen && (
         <div className="fixed inset-0 z-40 lg:hidden">
           <div className="absolute inset-0 bg-black/40" onClick={() => setMobileOpen(false)} />
-          <aside className="animate-in absolute inset-y-0 left-0 w-64 border-r border-line bg-[color-mix(in_srgb,var(--bg),black_12%)]">{sidebar}</aside>
+          <aside className="animate-in absolute inset-y-0 left-0 w-64 border-r border-line bg-[#181715]">{sidebar}</aside>
         </div>
       )}
       <div className="min-w-0 flex-1">
@@ -100,7 +100,7 @@ export function PageHeader({ title, description, actions }: { title: string; des
   return (
     <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
       <div>
-        <h1 className="text-gradient text-[26px] leading-tight font-semibold tracking-tight">{title}</h1>
+        <h1 className="font-display text-[30px] leading-tight">{title}</h1>
         {description && <p className="mt-1 text-sm text-muted">{description}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}

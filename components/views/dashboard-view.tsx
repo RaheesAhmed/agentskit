@@ -64,11 +64,11 @@ export function DashboardView() {
       />
 
       {hydrated && projects.length > 0 && (
-        <section className="-mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <Stat icon={Bot} label="Agents" value={projects.length} color="var(--cat-agents)" />
-          <Stat icon={CircleCheck} label="Ready to run" value={ready} color="var(--ok)" />
-          <Stat icon={FlaskConical} label="Test runs" value={allRuns.length} color="var(--cat-models)" />
-          <Stat icon={ActivityIcon} label="Pass rate" value={allRuns.length ? `${Math.round((passed / allRuns.length) * 100)}%` : "—"} color="var(--accent)" />
+        <section className="-mt-2 grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-line bg-line lg:grid-cols-4">
+          <Stat icon={Bot} label="Agents" value={projects.length} />
+          <Stat icon={CircleCheck} label="Ready to run" value={ready} />
+          <Stat icon={FlaskConical} label="Test runs" value={allRuns.length} />
+          <Stat icon={ActivityIcon} label="Pass rate" value={allRuns.length ? `${Math.round((passed / allRuns.length) * 100)}%` : "—"} />
         </section>
       )}
 
@@ -86,7 +86,7 @@ export function DashboardView() {
 
           <aside className="space-y-6">
             {doneCount < steps.length && (
-              <section className="surface rounded-2xl p-5">
+              <section className="surface rounded-xl p-5">
                 <div className="flex items-center justify-between">
                   <h2 className="text-[14px] font-semibold">Getting started</h2>
                   <span className="text-[12px] text-muted tabular-nums">
@@ -99,7 +99,7 @@ export function DashboardView() {
                 <ul className="mt-4 space-y-2.5">
                   {steps.map((s) => (
                     <li key={s.label} className="flex items-center gap-2.5 text-[13px]">
-                      <span className={cn("grid size-5 shrink-0 place-items-center rounded-full border", s.done ? "border-ok bg-ok text-white" : "border-line-strong")}>{s.done && <Check className="size-3" />}</span>
+                      <span className={cn("grid size-5 shrink-0 place-items-center rounded-full border", s.done ? "border-line-strong bg-hover text-fg" : "border-line-strong")}>{s.done && <Check className="size-3" />}</span>
                       <span className={s.done ? "text-muted line-through" : ""}>{s.label}</span>
                     </li>
                   ))}
@@ -107,7 +107,7 @@ export function DashboardView() {
               </section>
             )}
 
-            <section className="surface rounded-2xl p-5">
+            <section className="surface rounded-xl p-5">
               <div className="flex items-center justify-between">
                 <h2 className="text-[14px] font-semibold">Recent test runs</h2>
                 <Link href="/history" className="text-[12px] text-muted hover:text-fg">
@@ -153,7 +153,7 @@ export function DashboardView() {
                 <WorkflowThumbnail workflow={t.workflow} className="h-full w-full" />
               </div>
               <div className="p-3">
-                <div className="truncate text-[13px] font-semibold group-hover:text-accent">{t.name}</div>
+                <div className="truncate text-[13px] font-semibold">{t.name}</div>
                 <div className="mt-0.5 line-clamp-2 text-[12px] text-muted">{t.description}</div>
               </div>
             </button>
@@ -181,7 +181,7 @@ function ContinueCard({ project, run }: { project: Project; run?: Activity }) {
   const models = project.workflow.nodes.filter((n) => n.type.startsWith("model.")).map((n) => String(n.data.config.model ?? n.data.label));
   const agents = project.workflow.nodes.filter((n) => n.type.startsWith("agent.")).length;
   return (
-    <section className="overflow-hidden surface rounded-2xl">
+    <section className="overflow-hidden surface rounded-xl">
       <div className="grid sm:grid-cols-[1.1fr_1fr]">
         <Link href={`/builder/${project.id}`} className="dot-grid block min-h-44 border-b border-line bg-canvas sm:border-r sm:border-b-0" aria-label={`Open ${project.name}`}>
           <WorkflowThumbnail workflow={project.workflow} className="h-full w-full" />
@@ -219,7 +219,7 @@ function ContinueCard({ project, run }: { project: Project; run?: Activity }) {
 
 function AgentList({ projects, history, total }: { projects: Project[]; history: Activity[]; total: number }) {
   return (
-    <section className="surface rounded-2xl">
+    <section className="surface rounded-xl">
       <div className="flex items-center justify-between px-5 pt-4 pb-2">
         <h2 className="text-[14px] font-semibold">Your agents</h2>
         <Link href="/agents" className="inline-flex items-center gap-1 text-[12.5px] text-muted hover:text-fg">
@@ -231,8 +231,8 @@ function AgentList({ projects, history, total }: { projects: Project[]; history:
           const run = lastRun(history, p.id);
           return (
             <li key={p.id}>
-              <Link href={`/builder/${p.id}`} className="flex items-center gap-3 px-5 py-3 hover:bg-white/[0.03]">
-                <span className="icon-chip size-9 shrink-0 text-[var(--cat-agents)]">
+              <Link href={`/builder/${p.id}`} className="flex items-center gap-3 px-5 py-3 hover:bg-subtle">
+                <span className="icon-chip size-9 shrink-0">
                   <Bot className="size-4" />
                 </span>
                 <span className="min-w-0 flex-1">
@@ -260,8 +260,8 @@ function AgentList({ projects, history, total }: { projects: Project[]; history:
 
 function FirstAgentCard({ onTemplate }: { onTemplate: (id?: string) => void }) {
   return (
-    <section className="surface glow relative overflow-hidden rounded-2xl p-10 text-center">
-      <div className="icon-chip mx-auto size-12 rounded-xl text-accent">
+    <section className="surface rounded-xl p-10 text-center">
+      <div className="icon-chip mx-auto size-11">
         <Sparkles className="size-5" />
       </div>
       <h2 className="mt-4 text-[16px] font-semibold">Build your first agent</h2>
@@ -284,16 +284,13 @@ function FirstAgentCard({ onTemplate }: { onTemplate: (id?: string) => void }) {
   );
 }
 
-function Stat({ icon: Icon, label, value, color }: { icon: LucideIcon; label: string; value: number | string; color: string }) {
+function Stat({ icon: Icon, label, value }: { icon: LucideIcon; label: string; value: number | string }) {
   return (
-    <div className="surface flex items-center gap-3.5 rounded-2xl p-4">
-      <span className="icon-chip size-10 shrink-0" style={{ color }}>
-        <Icon className="size-[18px]" />
-      </span>
-      <div className="min-w-0">
-        <div className="text-[12px] font-medium text-muted">{label}</div>
-        <div className="mt-1 text-[22px] leading-none font-semibold tracking-tight tabular-nums">{value}</div>
+    <div className="bg-panel px-5 py-4">
+      <div className="flex items-center gap-1.5 text-[12px] text-muted">
+        <Icon className="size-3.5" strokeWidth={1.75} /> {label}
       </div>
+      <div className="font-display mt-2 text-[28px] leading-none tabular-nums">{value}</div>
     </div>
   );
 }

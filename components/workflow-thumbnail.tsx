@@ -1,4 +1,3 @@
-import { categoryOf } from "@/lib/workflow/registry";
 import type { Workflow } from "@/lib/workflow/types";
 
 /** Lightweight SVG preview of a workflow — no React Flow instance needed. */
@@ -36,13 +35,11 @@ export function WorkflowThumbnail({ workflow, className }: { workflow: Workflow;
         const midY = (y1 + y2) / 2;
         const midX = (x1 + x2) / 2;
         const d = resource ? `M${x1},${y1} V${midY} H${x2} V${y2}` : `M${x1},${y1} H${midX} V${y2} H${x2}`;
-        const src = workflow.nodes.find((n) => n.id === e.source);
-        const stroke = resource ? (categoryOf(src?.type ?? "")?.color ?? "var(--line-strong)") : "var(--line-strong)";
-        return <path key={e.id} d={d} fill="none" stroke={stroke} strokeOpacity={resource ? 0.55 : 1} strokeWidth={1} strokeLinejoin="round" />;
+        return <path key={e.id} d={d} fill="none" stroke="var(--line-strong)" strokeDasharray={resource ? "2 2" : undefined} strokeWidth={1} strokeLinejoin="round" />;
       })}
       {nodes.map((n) => {
         const p = pos.get(n.id)!;
-        const color = categoryOf(n.type)?.color ?? "var(--muted)";
+        const color = n.type.startsWith("agent.") ? "var(--accent)" : "var(--faint)";
         return (
           <g key={n.id}>
             <rect x={p.x} y={p.y} width={w} height={h} rx={3} fill="var(--panel)" stroke="var(--line-strong)" strokeWidth={0.75} />
