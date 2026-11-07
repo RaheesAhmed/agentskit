@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 
 function Card({ x, y, color, icon, title, sub, status, w = 200 }: { x: number; y: number; color: string; icon: ReactNode; title: string; sub: string; status?: boolean; w?: number }) {
   return (
-    <div className="absolute rounded-xl border border-line bg-panel shadow-soft" style={{ left: x, top: y, width: w }}>
+    <div className="surface absolute rounded-xl" style={{ left: x, top: y, width: w }}>
       <div className="flex items-center gap-2 p-2.5">
         <div className="grid size-7 place-items-center rounded-lg text-white [&_svg]:size-3.5" style={{ background: color }}>
           {icon}
@@ -23,7 +23,7 @@ function Card({ x, y, color, icon, title, sub, status, w = 200 }: { x: number; y
 /** A static, lightweight illustration of the builder for the landing page. */
 export function HeroPreview() {
   return (
-    <div className="relative overflow-hidden rounded-2xl border border-line bg-panel shadow-pop">
+    <div className="surface relative overflow-hidden rounded-2xl shadow-[0_30px_80px_-20px_rgb(0_0_0/0.6),inset_0_1px_0_rgb(255_255_255/0.05)] ring-1 ring-white/[0.04]">
       <div className="flex h-10 items-center gap-2 border-b border-line px-3">
         <div className="flex gap-1.5">
           <span className="size-2.5 rounded-full bg-line-strong" />

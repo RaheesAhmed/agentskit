@@ -7,7 +7,6 @@ import { Button } from "../ui/button";
 import { Input, Label, Select, Switch } from "../ui/field";
 import { ConfirmDialog } from "../ui/dialog";
 import { toast } from "../ui/toast";
-import { ThemeToggle } from "../theme-toggle";
 import { resetSettings, secretStore, updateSettings, useSettings } from "@/lib/store/settings";
 import { clearProjects, getProjects, importProjects, useProjects } from "@/lib/store/projects";
 import { clearHistory, getHistory, replaceHistory, useHistory } from "@/lib/store/history";
@@ -78,12 +77,6 @@ export function SettingsView() {
   return (
     <>
       <PageHeader title="Settings" description="Preferences for this browser. Nothing here is sent to a server." />
-
-      <Section title="Appearance" description="Choose a theme or follow your system setting.">
-        <Row label="Theme">
-          <ThemeToggle />
-        </Row>
-      </Section>
 
       <Section title="Editor" description="How the visual builder behaves.">
         <Row label="Snap to grid" hint="Align nodes to a 20px grid while dragging.">

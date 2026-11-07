@@ -23,15 +23,11 @@ export const metadata: Metadata = {
     "Design AI agents and multi-agent systems on a visual canvas, test them, and export clean Node.js code built on LangChain, LangGraph, DeepAgents and MCP.",
 };
 
-// Runs before first paint so the saved theme never flashes.
-const themeScript = `(function(){try{var s=JSON.parse(localStorage.getItem("agentskit:settings")||"{}");var t=s.theme||"system";var d=t==="dark"||(t==="system"&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";}catch(e){}})();`;
+export const viewport = { themeColor: "#131418", colorScheme: "dark" };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`} suppressHydrationWarning>
-      <head>
-        <script dangerouslySetInnerHTML={{ __html: themeScript }} />
-      </head>
+    <html lang="en" className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`} data-theme="dark">
       <body className="min-h-full bg-bg text-fg">
         {children}
         <Toaster />
