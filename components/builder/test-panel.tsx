@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Play, Square, KeyRound, Check, X, Loader2, AlertCircle, MinusCircle, Pause, Wrench, ExternalLink, RotateCcw, MessageSquare, Info, ChevronDown } from "lucide-react";
-import { useBuilder, toWorkflow } from "@/lib/builder/store";
+import { useBuilder, toWorkflow, type ToolActivity } from "@/lib/builder/store";
 import { runRequirements } from "@/lib/runtime/requirements";
 import { credentialInfo, type RunEvent, type RunMessage, type ResumeState } from "@/lib/runtime/events";
 import { getUploads, uploadIdsIn } from "@/lib/store/files";
@@ -81,6 +81,7 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
   const runs = useBuilder((s) => s.runs);
   const events = useBuilder((s) => s.runEvents);
   const applyRunEvent = useBuilder((s) => s.applyRunEvent);
+  const applyRunEvents = useBuilder((s) => s.applyRunEvents);
   const resetRun = useBuilder((s) => s.resetRun);
   const workflow = useMemo(() => toWorkflow(nodes, edges), [nodes, edges]);
   const reqs = useMemo(() => runRequirements(workflow), [workflow]);
@@ -129,6 +130,19 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buf = "";
+      // Tokens can arrive hundreds of times a second: apply them once per frame.
+      let queue: RunEvent[] = [];
+      let frame = 0;
+      const flush = () => {
+        frame = 0;
+        const batch = queue;
+        queue = [];
+        applyRunEvents(batch);
+      };
+      const enqueue = (ev: RunEvent) => {
+        queue.push(ev);
+        if (!frame) frame = requestAnimationFrame(flush);
+      };
       for (;;) {
         const { value, done: finished } = await reader.read();
         if (finished) break;
@@ -139,7 +153,7 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
           buf = buf.slice(nl + 1);
           if (!line) continue;
           const ev = JSON.parse(line) as RunEvent;
-          applyRunEvent(ev);
+          enqueue(ev);
           if (ev.type === "done") {
             outcome = "success";
             detail = `Test run completed in ${(ev.durationMs / 1000).toFixed(1)}s`;
@@ -155,6 +169,8 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
           }
         }
       }
+      if (frame) cancelAnimationFrame(frame);
+      flush();
     } catch (err) {
       if ((err as Error).name === "AbortError") {
         applyRunEvent({ type: "fatal", message: "Run cancelled." });
@@ -180,7 +196,6 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
     for (const e of events) if ((e.type === "node_start" || e.type === "node_skip") && !seen.includes(e.nodeId)) seen.push(e.nodeId);
     return seen;
   }, [events]);
-  const toolCalls = events.filter((e): e is Extract<RunEvent, { type: "tool_call" }> => e.type === "tool_call");
 
   return (
     <div className="grid h-full min-h-0 md:grid-cols-[minmax(280px,380px)_1fr]">
@@ -310,7 +325,8 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
                 const n = nodes.find((x) => x.id === id);
                 const r = runs[id];
                 if (!n || !r) return null;
-                const calls = toolCalls.filter((t) => t.nodeId === id);
+                const calls = r.tools ?? [];
+                const body = r.error ? null : r.status === "running" || r.status === "error" ? r.live : r.output;
                 const Icon = { running: Loader2, success: Check, error: AlertCircle, skipped: MinusCircle, waiting: Pause }[r.status];
                 return (
                   <div key={id} className="rounded-lg border border-line">
@@ -330,23 +346,24 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
                       {r.durationMs !== undefined && <span className="font-mono text-[11px] text-faint">{(r.durationMs / 1000).toFixed(2)}s</span>}
                     </button>
                     {calls.length > 0 && (
-                      <div className="space-y-1 border-t border-line px-3 py-2">
-                        {calls.map((c, i) => (
-                          <div key={i} className="text-[11.5px]">
-                            <span className="inline-flex items-center gap-1 font-medium">
-                              <Wrench className="size-3 text-muted" /> {c.name}
-                            </span>
-                            <span className="ml-1.5 font-mono text-faint">{c.args}</span>
-                            {c.result && <div className="mt-0.5 line-clamp-2 pl-4 font-mono text-[11px] text-muted">→ {c.result}</div>}
-                          </div>
+                      <div className="space-y-1.5 border-t border-line px-3 py-2">
+                        {calls.map((c) => (
+                          <ToolCallRow key={c.callId} call={c} />
                         ))}
                       </div>
                     )}
-                    {(r.error || (r.output && n.data.kind !== "logic.output" && n.data.kind !== "logic.input")) && (
-                      <div className={cn("border-t border-line px-3 py-2 text-[12px] leading-relaxed whitespace-pre-wrap", r.error ? "text-err" : "text-muted")}>
-                        {(r.error ?? r.output ?? "").slice(0, 1500)}
+                    {body && n.data.kind !== "logic.output" && n.data.kind !== "logic.input" && (
+                      <div className="border-t border-line px-3 py-2 text-[12.5px] leading-relaxed whitespace-pre-wrap text-fg">
+                        {body.length > 4000 ? `…${body.slice(-4000)}` : body}
+                        {r.status === "running" && <span className="ml-0.5 inline-block h-3.5 w-1.5 translate-y-0.5 animate-pulse rounded-sm bg-accent" aria-hidden />}
                       </div>
                     )}
+                    {r.status === "running" && !body && !calls.some((c) => c.status === "running") && isAgentKind(n.data.kind) && (
+                      <div className="flex items-center gap-2 border-t border-line px-3 py-2 text-[12px] text-muted">
+                        <Loader2 className="size-3.5 animate-spin" /> Thinking…
+                      </div>
+                    )}
+                    {r.error && <div className="border-t border-line px-3 py-2 text-[12px] leading-relaxed whitespace-pre-wrap text-err">{r.error.slice(0, 1500)}</div>}
                   </div>
                 );
               })}
@@ -442,9 +459,16 @@ function LogsTab({ events, onFocusNode }: { events: RunEvent[]; onFocusNode: (id
             nodeId = e.nodeId;
             tone = "text-err";
             break;
-          case "tool_call":
-            text = `  ↳ tool ${e.name}(${e.args})`;
+          case "tool_start":
+            text = `  ↳ ${e.source ? `${e.source} → ` : ""}${e.name}(${e.args})`;
             nodeId = e.nodeId;
+            break;
+          case "tool_end":
+            text = `  ↲ ${e.name}${e.error ? " failed" : ""}: ${e.output.slice(0, 160).replace(/\s+/g, " ")}`;
+            nodeId = e.nodeId;
+            tone = e.error ? "text-err" : "text-muted";
+            break;
+          case "token":
             break;
           case "log":
             text = `${e.level.toUpperCase()} ${e.message}`;
@@ -476,6 +500,38 @@ function LogsTab({ events, onFocusNode }: { events: RunEvent[]; onFocusNode: (id
           </button>
         );
       })}
+    </div>
+  );
+}
+
+const isAgentKind = (kind: string) => kind.startsWith("agent.") || kind === "logic.router";
+
+function ToolCallRow({ call }: { call: ToolActivity }) {
+  const [open, setOpen] = useState(false);
+  let args = call.args;
+  try {
+    args = JSON.stringify(JSON.parse(call.args));
+  } catch {}
+  return (
+    <div className="rounded-md bg-subtle px-2 py-1.5 text-[11.5px]">
+      <button onClick={() => setOpen((o) => !o)} className="flex w-full items-center gap-1.5 text-left">
+        {call.status === "running" ? (
+          <Loader2 className="size-3 shrink-0 animate-spin text-accent" />
+        ) : call.status === "error" ? (
+          <AlertCircle className="size-3 shrink-0 text-err" />
+        ) : (
+          <Wrench className="size-3 shrink-0 text-ok" />
+        )}
+        <span className="font-medium">
+          {call.source && <span className="text-muted">{call.source} → </span>}
+          {call.name}
+        </span>
+        <span className="min-w-0 flex-1 truncate font-mono text-faint">{args}</span>
+        <span className="shrink-0 text-faint">{call.status === "running" ? "running…" : open ? "hide" : "result"}</span>
+      </button>
+      {open && call.output !== undefined && (
+        <pre className="mt-1.5 max-h-48 overflow-auto rounded bg-panel p-2 font-mono text-[11px] leading-snug whitespace-pre-wrap text-muted">{call.output || "(empty)"}</pre>
+      )}
     </div>
   );
 }

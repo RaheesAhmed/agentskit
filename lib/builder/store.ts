@@ -18,12 +18,25 @@ export type AkNode = Node<AkNodeData, "ak">;
 export type AkEdge = Edge<{ resource?: boolean }>;
 
 export type NodeRunStatus = "running" | "success" | "error" | "skipped" | "waiting";
+export interface ToolActivity {
+  callId: string;
+  name: string;
+  args: string;
+  source?: string;
+  status: "running" | "done" | "error";
+  output?: string;
+}
+
 export interface NodeRun {
   status: NodeRunStatus;
   output?: string;
   detail?: string;
   durationMs?: number;
   error?: string;
+  /** Text streamed so far while the node runs */
+  live?: string;
+  /** Tool calls made by this node (and its sub-agents) */
+  tools?: ToolActivity[];
 }
 
 interface Snapshot {
@@ -66,6 +79,8 @@ interface BuilderState {
   setHighlight: (id: string | null) => void;
   resetRun: () => void;
   applyRunEvent: (e: RunEvent) => void;
+  /** Applies many events in one state update (used for high-frequency token streams). */
+  applyRunEvents: (events: RunEvent[]) => void;
 }
 
 const MAX_HISTORY = 80;
@@ -353,34 +368,64 @@ export const useBuilder = create<BuilderState>((set, get) => ({
 
   resetRun: () => set({ runs: {}, runEvents: [], activeEdges: [] }),
 
-  applyRunEvent: (e) => {
+  applyRunEvent: (e) => get().applyRunEvents([e]),
+
+  applyRunEvents: (batch) => {
+    if (!batch.length) return;
     set((s) => {
       const runs = { ...s.runs };
       let activeEdges = s.activeEdges;
-      switch (e.type) {
-        case "node_start":
-          runs[e.nodeId] = { status: "running" };
-          activeEdges = s.edges.filter((ed) => ed.target === e.nodeId && ed.targetHandle === "in" && runs[ed.source]?.status === "success").map((ed) => ed.id);
-          break;
-        case "node_end":
-          runs[e.nodeId] = { status: "success", output: e.output, detail: e.detail, durationMs: e.durationMs };
-          break;
-        case "node_skip":
-          runs[e.nodeId] = { status: "skipped", detail: e.reason };
-          break;
-        case "node_error":
-          runs[e.nodeId] = { status: "error", error: e.message };
-          break;
-        case "interrupt":
-          runs[e.nodeId] = { status: "waiting", detail: e.question };
-          break;
-        case "done":
-        case "fatal":
-          activeEdges = [];
-          for (const [k, v] of Object.entries(runs)) if (v.status === "running") runs[k] = { status: "error", error: "Run stopped" };
-          break;
+      const logged: RunEvent[] = [];
+      const touch = (id: string) => (runs[id] = { ...(runs[id] ?? { status: "running" }) });
+      for (const e of batch) {
+        switch (e.type) {
+          case "node_start":
+            runs[e.nodeId] = { status: "running" };
+            activeEdges = s.edges.filter((ed) => ed.target === e.nodeId && ed.targetHandle === "in" && runs[ed.source]?.status === "success").map((ed) => ed.id);
+            break;
+          case "node_end": {
+            const prev = runs[e.nodeId];
+            runs[e.nodeId] = { status: "success", output: e.output, detail: e.detail, durationMs: e.durationMs, tools: prev?.tools };
+            break;
+          }
+          case "node_skip":
+            runs[e.nodeId] = { status: "skipped", detail: e.reason };
+            break;
+          case "node_error": {
+            const prev = runs[e.nodeId];
+            runs[e.nodeId] = { status: "error", error: e.message, live: prev?.live, tools: prev?.tools };
+            break;
+          }
+          case "interrupt":
+            runs[e.nodeId] = { status: "waiting", detail: e.question };
+            break;
+          case "token": {
+            const r = touch(e.nodeId);
+            // Sub-agent output is shown with its tool call, not as the node's answer.
+            if (!e.source) r.live = (r.live ?? "") + e.text;
+            continue; // tokens are not kept in the log
+          }
+          case "tool_start": {
+            const r = touch(e.nodeId);
+            r.tools = [...(r.tools ?? []), { callId: e.callId, name: e.name, args: e.args, source: e.source, status: "running" }];
+            // A new model turn starts after tools run; keep only the latest text.
+            if (!e.source) r.live = "";
+            break;
+          }
+          case "tool_end": {
+            const r = touch(e.nodeId);
+            r.tools = (r.tools ?? []).map((t) => (t.callId === e.callId && t.status === "running" ? { ...t, status: e.error ? "error" : "done", output: e.output } : t));
+            break;
+          }
+          case "done":
+          case "fatal":
+            activeEdges = [];
+            for (const [k, v] of Object.entries(runs)) if (v.status === "running") runs[k] = { ...v, status: "error", error: "Run stopped" };
+            break;
+        }
+        logged.push(e);
       }
-      return { runs, runEvents: [...s.runEvents, e], activeEdges };
+      return { runs, runEvents: logged.length ? [...s.runEvents, ...logged] : s.runEvents, activeEdges };
     });
   },
 }));

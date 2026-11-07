@@ -6,8 +6,8 @@ import "server-only";
 // never silently faked.
 
 import { createAgent, tool, type StructuredTool } from "langchain";
-import { createDeepAgent } from "deepagents";
-import { MCPAdapter } from "@langchain/mcp-adapters";
+import type { MCPAdapter } from "@langchain/mcp-adapters";
+import { streamAgent, type StreamableAgent } from "./stream-agent";
 import { OpenAIEmbeddings } from "@langchain/openai";
 import { MemoryVectorStore } from "@langchain/classic/vectorstores/memory";
 import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
@@ -86,7 +86,10 @@ class RunContext {
   }
 
   // ───────────── scheduling
+  signal?: AbortSignal;
+
   async run(signal: AbortSignal) {
+    this.signal = signal;
     const started = Date.now();
     const input = this.g.inputs()[0];
     let frontier: string[];
@@ -254,14 +257,22 @@ class RunContext {
             findings.push(...res);
           }
           const model = await this.modelFor(node);
-          const summary = await model.invoke(
+          // Stream the synthesis token by token.
+          let text = "";
+          for await (const chunk of await model.stream(
             asLc([
               { role: "system", content: cfg(node, "synthesisPrompt", "") },
               ...snapshot,
               { role: "user", content: findings.map((f) => `## ${f.name}\n${f.text}`).join("\n\n") },
             ]),
-          );
-          const text = summary.text;
+            { signal: this.signal },
+          )) {
+            const t = chunk.text;
+            if (t) {
+              text += t;
+              this.emit({ type: "token", nodeId: id, text: t });
+            }
+          }
           done(text, `${members.length} agents, ${sequential ? "sequential" : "parallel"}`);
           return { nodeId: id, next: follow(), messages: [{ role: "assistant", content: text }] };
         }
@@ -504,6 +515,8 @@ class RunContext {
         servers[this.serverName(s)] = cfg(s, "transport", "http") === "sse" ? { url, transport: "sse", mode: "legacy" } : { url };
       }
       if (!Object.keys(servers).length) return [];
+      // Loaded on demand so workflows without MCP never pay for it.
+      const { MCPAdapter } = await import("@langchain/mcp-adapters");
       this.mcp = new MCPAdapter({ servers: servers as never });
       this.emit({ type: "log", level: "info", message: `Connecting to MCP server(s): ${Object.keys(servers).join(", ")}` });
       this.mcpTools = (await this.mcp.listTools()) as unknown as StructuredTool[];
@@ -555,6 +568,8 @@ class RunContext {
       if (cfg(node, "backend") === "disk") {
         this.emit({ type: "log", level: "info", nodeId: node.id, message: "Test runs use the virtual filesystem; skills are added to the instructions." });
       }
+      // Loaded on demand: deepagents pulls in a large dependency tree.
+      const { createDeepAgent } = await import("deepagents");
       agent = createDeepAgent({ name, model, tools, systemPrompt: this.promptFor(node), subagents });
     } else {
       agent = createAgent({ name, model, tools, systemPrompt: this.promptFor(node) });
@@ -567,24 +582,13 @@ class RunContext {
   async runAgent(node: WorkflowNode, messages: RunMessage[], reportTo: string): Promise<string> {
     const agent = await this.buildAgent(node);
     const recursion = node.type === "agent.react" ? Number(cfg(node, "maxIterations", 12)) * 2 + 1 : 50;
-    const result = await agent.invoke({ messages }, { recursionLimit: recursion });
-    const msgs = result.messages as { type?: string; _getType?: () => string; text?: string; content?: unknown; tool_calls?: { name: string; args: unknown; id?: string }[]; tool_call_id?: string; name?: string }[];
-    const fresh = msgs.slice(messages.length);
-    const results = new Map<string, string>();
-    for (const m of fresh) if (m.tool_call_id) results.set(m.tool_call_id, String(m.text ?? m.content ?? "").slice(0, 600));
-    for (const m of fresh) {
-      for (const call of m.tool_calls ?? []) {
-        this.emit({
-          type: "tool_call",
-          nodeId: reportTo,
-          name: node.id === reportTo ? call.name : `${cfg(node, "name", node.data.label)} → ${call.name}`,
-          args: JSON.stringify(call.args).slice(0, 400),
-          result: call.id ? results.get(call.id) : undefined,
-        });
-      }
-    }
-    const last = msgs.at(-1);
-    return String(last?.text ?? last?.content ?? "");
+    // Sub-agents stream into their parent's node, labelled with their name.
+    const source = node.id === reportTo ? undefined : String(cfg(node, "name", node.data.label));
+    return streamAgent(agent as unknown as StreamableAgent, messages, { recursionLimit: recursion, signal: this.signal }, {
+      onToken: (text) => this.emit({ type: "token", nodeId: reportTo, text, source }),
+      onToolStart: (c) => this.emit({ type: "tool_start", nodeId: reportTo, callId: c.id, name: c.name, args: c.args.slice(0, 500), source }),
+      onToolEnd: (r) => this.emit({ type: "tool_end", nodeId: reportTo, callId: r.id, name: r.name, output: r.output, error: r.error, source }),
+    });
   }
 }
 

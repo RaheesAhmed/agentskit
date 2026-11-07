@@ -1,11 +1,10 @@
-import { executeWorkflow } from "@/lib/runtime/execute";
 import type { RunEvent, RunRequest } from "@/lib/runtime/events";
 
 export const maxDuration = 300;
 
-// Streams newline-delimited JSON events while the workflow executes.
-// API keys arrive with the request, are used for this run only, and are
-// never logged or stored.
+// Streams newline-delimited JSON events while the workflow executes: node
+// progress, LLM tokens, tool calls and results. API keys arrive with the
+// request, are used for this run only, and are never logged or stored.
 export async function POST(request: Request) {
   let body: RunRequest;
   try {
@@ -35,9 +34,13 @@ export async function POST(request: Request) {
         }
       };
       try {
+        // Imported lazily so a dependency that fails to load is reported to
+        // the user as a run error instead of an opaque 500.
+        const { executeWorkflow } = await import("@/lib/runtime/execute");
         await executeWorkflow(body, emit, abort.signal);
       } catch (err) {
-        emit({ type: "fatal", message: err instanceof Error ? err.message : String(err) });
+        console.error("[api/run]", err);
+        emit({ type: "fatal", message: `The test runner failed to start: ${err instanceof Error ? err.message : String(err)}` });
       } finally {
         try {
           controller.close();
@@ -52,7 +55,7 @@ export async function POST(request: Request) {
   return new Response(stream, {
     headers: {
       "Content-Type": "application/x-ndjson; charset=utf-8",
-      "Cache-Control": "no-store",
+      "Cache-Control": "no-cache, no-transform",
       "X-Accel-Buffering": "no",
     },
   });
