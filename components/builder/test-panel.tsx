@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Maximize2, Minimize2, Play, Square, KeyRound, Check, X, Loader2, AlertCircle, MinusCircle, Pause, Wrench, ExternalLink, RotateCcw, MessageSquare, Info, ChevronDown } from "lucide-react";
+import { Activity, Maximize2, Minimize2, Play, Square, KeyRound, Check, X, Loader2, AlertCircle, MinusCircle, Pause, Wrench, ExternalLink, RotateCcw, MessageSquare, Info, ChevronDown } from "lucide-react";
 import { useBuilder, toWorkflow, type ToolActivity } from "@/lib/builder/store";
 import { runRequirements } from "@/lib/runtime/requirements";
 import { credentialInfo, type RunEvent, type RunMessage, type ResumeState } from "@/lib/runtime/events";
@@ -101,6 +101,19 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
   const [history, setHistory] = useState<RunMessage[]>([]);
   const [remember, setRemember] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [tracing, setTracingState] = useState(() => {
+    try {
+      return localStorage.getItem("agentskit:tracing") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const setTracing = (on: boolean) => {
+    setTracingState(on);
+    try {
+      localStorage.setItem("agentskit:tracing", on ? "1" : "0");
+    } catch {}
+  };
   const abortRef = useRef<AbortController | null>(null);
   useSyncExternalStore(secretStore.subscribe, secretStore.version, () => 0);
 
@@ -149,7 +162,7 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
       const res = await fetch("/api/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workflow, input: text, history: reqs.hasMemory ? history : [], credentials: secretStore.all(), documents, resume }),
+        body: JSON.stringify({ workflow, input: text, history: reqs.hasMemory ? history : [], credentials: secretStore.all(), documents, resume, ...(tracing && secretStore.get("LANGSMITH_API_KEY") ? { tracing: { project: projectName } } : {}) }),
         signal: ctrl.signal,
       });
       if (!res.ok || !res.body) throw new Error((await res.text()) || `Request failed (${res.status})`);
@@ -328,6 +341,8 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
             <p className="mt-2.5 text-[11px] leading-snug text-faint">Keys are kept in memory, sent only with your test requests, and never saved to projects or exported code.</p>
           </div>
         )}
+
+        <TracingCard enabled={tracing} onToggle={setTracing} remember={remember} />
 
         {reqs.unsupported.length > 0 && (
           <div className="mt-4 rounded-xl border border-line bg-subtle p-3">
@@ -589,6 +604,71 @@ function ToolCallRow({ call }: { call: ToolActivity }) {
       </button>
       {open && call.output !== undefined && (
         <pre className="mt-1.5 max-h-48 overflow-auto rounded bg-panel p-2 font-mono text-[11px] leading-snug whitespace-pre-wrap text-muted">{call.output || "(empty)"}</pre>
+      )}
+    </div>
+  );
+}
+
+/** Optional LangSmith tracing for test runs, with the user's own key. */
+function TracingCard({ enabled, onToggle, remember }: { enabled: boolean; onToggle: (on: boolean) => void; remember: boolean }) {
+  const [draft, setDraft] = useState("");
+  const hasKey = !!secretStore.get("LANGSMITH_API_KEY");
+  return (
+    <div className="mt-4 rounded-xl border border-line p-3">
+      <label className="flex cursor-pointer items-center justify-between gap-3">
+        <span className="flex items-center gap-1.5 text-[12px] font-semibold">
+          <Activity className="size-3.5 text-muted" /> LangSmith tracing
+        </span>
+        <input type="checkbox" role="switch" checked={enabled} onChange={(e) => onToggle(e.target.checked)} className="accent-[var(--accent)]" />
+      </label>
+      <p className="mt-1 text-[11px] leading-snug text-faint">See every model call, tool call, token count and latency for each run in LangSmith.</p>
+      {enabled && (
+        <div className="mt-2.5">
+          {hasKey ? (
+            <div className="flex items-center justify-between text-[11.5px]">
+              <span className="font-mono">LANGSMITH_API_KEY</span>
+              <span className="inline-flex items-center gap-1 text-ok">
+                <Check className="size-3" /> set
+                <button onClick={() => secretStore.set("LANGSMITH_API_KEY", "", remember)} className="ml-1 text-faint hover:text-err" aria-label="Forget LangSmith key">
+                  <X className="size-3" />
+                </button>
+              </span>
+            </div>
+          ) : (
+            <div className="flex gap-1.5">
+              <Input
+                type="password"
+                autoComplete="off"
+                placeholder="LangSmith API key (lsv2_…)"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && draft.trim()) {
+                    secretStore.set("LANGSMITH_API_KEY", draft.trim(), remember);
+                    setDraft("");
+                  }
+                }}
+                className="h-8 text-[12.5px]"
+              />
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!draft.trim()}
+                onClick={() => {
+                  secretStore.set("LANGSMITH_API_KEY", draft.trim(), remember);
+                  setDraft("");
+                }}
+              >
+                Use
+              </Button>
+            </div>
+          )}
+          {!hasKey && (
+            <a href="https://smith.langchain.com/settings" target="_blank" rel="noreferrer" className="mt-1.5 inline-flex items-center gap-0.5 text-[11px] text-accent hover:underline">
+              Get a LangSmith key <ExternalLink className="size-3" />
+            </a>
+          )}
+        </div>
       )}
     </div>
   );

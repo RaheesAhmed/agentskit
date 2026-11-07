@@ -422,6 +422,21 @@ ${ctxLines.join("\n")}
         );
         break;
       }
+      case "tool.composio": {
+        deps.add("@composio/core").add("@composio/langchain");
+        tImports.add("@composio/core", "Composio");
+        tImports.add("@composio/langchain", "LangchainProvider");
+        env.set("COMPOSIO_API_KEY", "Composio API key (app integrations) — https://platform.composio.dev");
+        const kits = (cfg<string[]>(t, "toolkits", []) ?? []).map((k) => k.trim().toLowerCase()).filter(Boolean);
+        tLines.push(
+          `// ${t.data.label} — Composio session with managed app sign-in.
+// Pass your signed-in user's ID so each user acts with their own accounts.
+const ${name}Client = new Composio({ apiKey: process.env.COMPOSIO_API_KEY, provider: new LangchainProvider() });
+const ${name}Session = await ${name}Client.create(process.env.COMPOSIO_USER_ID ?? ${str(cfg(t, "userId", "default") || "default")}${kits.length ? `, { toolkits: ${JSON.stringify(kits)} }` : ""});
+export const ${name} = await ${name}Session.tools();`,
+        );
+        break;
+      }
       case "tool.files": {
         toolsHelpers.add("safePath");
         tImports.add("node:fs/promises", "readFile");
@@ -523,7 +538,7 @@ export const ${name} = [
   }
   const toolsFile = toolNodes.length ? `${tImports}\n\n${tLines.join("\n\n")}\n` : "";
 
-  const isArrayTool = (t: WorkflowNode) => ["tool.files", "mcp.tool", "skill.plugin"].includes(t.type);
+  const isArrayTool = (t: WorkflowNode) => ["tool.files", "mcp.tool", "skill.plugin", "tool.composio"].includes(t.type);
   const toolRefs = (n: WorkflowNode) => {
     const refs: string[] = [];
     const prov = providerOfAgent(n);
@@ -1416,6 +1431,8 @@ export async function loadDocuments({ files = [], urls = [] }${T(": { files?: st
       scripts: {
         ...(ts ? { start: "tsx src/index.ts" } : { start: "node src/index.js" }),
         ...(voice ? { voice: ts ? "tsx src/voice-server.ts" : "node src/voice-server.js" } : {}),
+        // LangGraph Studio + local Agent Server (https://docs.langchain.com/langsmith/cli)
+        studio: "npx @langchain/langgraph-cli dev",
         ...(ts ? { typecheck: "tsc --noEmit" } : {}),
       },
       engines: { node: ">=20" },
@@ -1444,7 +1461,8 @@ export async function loadDocuments({ files = [], urls = [] }${T(": { files?: st
     2,
   );
   const envVars = [...env.entries()].map(([name, description]) => ({ name, description }));
-  const envExample = `# Copy to .env and fill in. Never commit real keys.\n${envVars.map((e) => `# ${e.description}\n${e.name}=`).join("\n")}\n${checkpointer ? "\n# Optional: continue a specific conversation thread\n# THREAD_ID=default\n" : ""}`;
+  const envExample = `# Copy to .env and fill in. Never commit real keys.\n${envVars.map((e) => `# ${e.description}\n${e.name}=`).join("\n")}\n${checkpointer ? "\n# Optional: continue a specific conversation thread\n# THREAD_ID=default\n" : ""}${nodes.some((n) => n.type === "tool.composio") ? "\n# Optional: whose connected apps Composio uses (your signed-in user's ID)\n# COMPOSIO_USER_ID=default\n" : ""}\n# Optional: LangSmith tracing — every model call, tool call and token, per run\n# LANGSMITH_TRACING=true\n# LANGSMITH_API_KEY=\n# LANGSMITH_PROJECT=${toIdent(project.name, "agent").replace(/_/g, "-")}\n`;
+  const langgraphJson = JSON.stringify({ node_version: "20", dependencies: ["."], graphs: { agent: `./src/graph.${ext}:graph` }, env: ".env" }, null, 2);
 
   const src = (name: string) => `src/${name}.${ext}`;
   const files: GeneratedFile[] = [
@@ -1463,6 +1481,7 @@ export async function loadDocuments({ files = [], urls = [] }${T(": { files?: st
   files.push({ path: "package.json", content: packageJson + "\n", language: "json" });
   if (ts) files.push({ path: "tsconfig.json", content: tsconfig + "\n", language: "json" });
   files.push({ path: ".env.example", content: envExample, language: "shell" });
+  files.push({ path: "langgraph.json", content: langgraphJson + "\n", language: "json" });
   files.push({ path: ".gitignore", content: "node_modules\n.env\n", language: "text" });
   files.push({
     path: "README.md",
@@ -1546,6 +1565,14 @@ ${envVars.length ? `\n### Environment variables\n\n| Variable | Purpose |\n| ---
 npm start -- "your question here"
 \`\`\`
 ${extra.voice ? "\n### Voice\n\n```bash\nnpm run voice\n```\n\nOpens a push-to-talk page on http://localhost:3000. Speech is transcribed, sent through the workflow and the answer is spoken back. Apps can also `POST /voice` with raw audio and get MP3 back.\n" : ""}${extra.ts ? "\nType-check with `npm run typecheck`.\n" : ""}${extra.hasApproval ? "\nThe workflow pauses at the Human Approval step and asks for a yes/no answer in the terminal.\n" : ""}
+## Observe & deploy
+
+**Tracing.** Set \`LANGSMITH_TRACING=true\` and \`LANGSMITH_API_KEY\` in \`.env\` to see every run in [LangSmith](https://smith.langchain.com): model calls, tool calls, tokens, latency and errors.
+
+**LangGraph Studio.** \`npm run studio\` starts a local Agent Server from \`langgraph.json\` and opens Studio, where you can chat with the graph, inspect state at every step, and rewind or fork from any checkpoint.
+
+**Deploy.** \`langgraph.json\` makes this project deployable to [LangSmith Deployment](https://docs.langchain.com/langsmith/deployment) as is: push the repo to GitHub and create a deployment from it in LangSmith. The platform provides durable threads, a persistent checkpointer and store, streaming, background runs and an HTTP API. You can also build a Docker image with \`npx @langchain/langgraph-cli build\` and run it anywhere.
+
 ## Project structure
 
 | File | What it contains |

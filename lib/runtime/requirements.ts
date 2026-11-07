@@ -60,6 +60,7 @@ export function runRequirements(wf: Workflow): RunRequirements {
       unsupported.push({ nodeId: n.id, label: n.data.label, reason: "stdio MCP servers need a local process. Left out of the test run.", blocking: false });
       continue;
     }
+    if (n.type === "tool.composio") need("COMPOSIO_API_KEY", n.data.label);
     if (n.type === "middleware.moderation") need("OPENAI_API_KEY", `${n.data.label} (moderation)`);
     if (def.availability === "export-only" || def.availability === "planned") {
       unsupported.push({

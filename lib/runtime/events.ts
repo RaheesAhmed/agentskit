@@ -33,6 +33,8 @@ export interface RunRequest {
   /** Text of uploaded documents referenced by the workflow, keyed by upload id */
   documents?: Record<string, { name: string; text: string }>;
   resume?: ResumeState;
+  /** Send traces to LangSmith (uses credentials.LANGSMITH_API_KEY). */
+  tracing?: { project: string };
 }
 
 export type RunEvent =
@@ -61,5 +63,6 @@ export function credentialInfo(name: string): { label: string; url?: string } {
     const e = t.env.find((x) => x.name === name);
     if (e) return { label: e.label, url: e.url };
   }
+  if (name === "COMPOSIO_API_KEY") return { label: "Composio API key", url: "https://platform.composio.dev" };
   return { label: name };
 }

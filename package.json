@@ -10,6 +10,8 @@
     "postinstall": "node scripts/postinstall.mjs"
   },
   "dependencies": {
+    "@composio/core": "^0.28.0",
+    "@composio/langchain": "^0.11.2",
     "@langchain/anthropic": "^1.6.0",
     "@langchain/cerebras": "^1.0.4",
     "@langchain/classic": "^1.0.58",
