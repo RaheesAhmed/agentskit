@@ -41,6 +41,8 @@ import { validateWorkflow } from "../workflow/validate";
 import { toIdent, uid } from "../utils";
 import { coerce, defaultFor, renderTemplate, workflowVariables } from "../workflow/state";
 import type { AIMessageChunk } from "@langchain/core/messages";
+import { LangChainTracer } from "@langchain/core/tracers/tracer_langchain";
+import { Client as LangSmithClient } from "langsmith/client";
 import type { RunEvent, RunMessage, RunRequest } from "./events";
 import { runRequirements } from "./requirements";
 
@@ -78,12 +80,36 @@ export async function executeWorkflow(req: RunRequest, emit: Emit, signal: Abort
   for (const u of reqs.unsupported) emit({ type: "node_skip", nodeId: u.nodeId, reason: u.reason });
 
   const ctx = new RunContext(g, req, emit);
+  // Optional LangSmith tracing with the user's own key, for this run only.
+  const lsKey = req.tracing ? req.credentials.LANGSMITH_API_KEY?.trim() : "";
+  let lsClient: LangSmithClient | undefined;
+  if (lsKey) {
+    // Check the key first so a bad one is reported instead of failing silently.
+    const ok = await fetch("https://api.smith.langchain.com/api/v1/sessions?limit=1", { headers: { "x-api-key": lsKey }, signal: AbortSignal.timeout(5000) })
+      .then((r) => r.ok)
+      .catch(() => false);
+    if (ok) lsClient = new LangSmithClient({ apiKey: lsKey });
+    else emit({ type: "log", level: "warn", message: "LangSmith didn't accept that API key, so this run isn't traced. Check the key (EU workspaces aren't supported yet)." });
+  }
+  if (lsClient) {
+    const projectName = String(req.tracing?.project || "agentskit").slice(0, 100);
+    ctx.callbacks = [new LangChainTracer({ projectName, client: lsClient as never, tags: ["agentskit", "test-run"] })];
+    emit({ type: "log", level: "info", message: `Tracing to LangSmith project “${projectName}”.` });
+  }
   try {
     await ctx.run(signal);
   } catch (err) {
     emit({ type: "fatal", message: err instanceof StepError ? err.message : errorMessage(err) });
   } finally {
     await ctx.close();
+    if (lsClient) {
+      try {
+        await lsClient.awaitPendingTraceBatches();
+        emit({ type: "log", level: "info", message: "Trace sent to LangSmith — open smith.langchain.com to inspect every step." });
+      } catch (err) {
+        emit({ type: "log", level: "warn", message: `LangSmith tracing failed: ${errorMessage(err)}` });
+      }
+    }
   }
 }
 
@@ -111,6 +137,11 @@ class RunContext {
 
   // ───────────── scheduling
   signal?: AbortSignal;
+  /** LangChain callbacks (LangSmith tracer) passed to every model/agent call. */
+  callbacks?: unknown[];
+  private get lc() {
+    return { signal: this.signal, ...(this.callbacks ? { callbacks: this.callbacks as never } : {}) };
+  }
 
   async run(signal: AbortSignal) {
     this.signal = signal;
@@ -272,6 +303,7 @@ class RunContext {
               { role: "system", content: `Classify the conversation into exactly one route:\n${[...byName].map(([k, r]) => `- ${k}: ${r.description}`).join("\n")}` },
               ...snapshot,
             ]),
+            this.lc,
           )) as { route: string };
           const route = byName.get(decision.route);
           done(undefined, `Route → ${route?.label ?? decision.route}`);
@@ -293,7 +325,7 @@ class RunContext {
 
           if (output === "extract") {
             const fields = (cfg<ParamDef[]>(node, "extract", []) ?? []).filter((f) => f.name);
-            const result = (await model.withStructuredOutput(zodFor(fields)).invoke(asLc(msgs), { signal: this.signal })) as Record<string, unknown>;
+            const result = (await model.withStructuredOutput(zodFor(fields)).invoke(asLc(msgs), this.lc)) as Record<string, unknown>;
             done(JSON.stringify(result, null, 1), `Extracted ${Object.keys(result).length} field(s)`);
             return { nodeId: id, next: follow(), vars: result };
           }
@@ -301,7 +333,7 @@ class RunContext {
           const tools = await this.toolsFor(node);
           const bound = tools.length && model.bindTools ? model.bindTools(tools) : model;
           let full: AIMessageChunk | undefined;
-          for await (const chunk of await bound.stream(asLc(msgs), { signal: this.signal })) {
+          for await (const chunk of await bound.stream(asLc(msgs), this.lc)) {
             full = full ? full.concat(chunk as AIMessageChunk) : (chunk as AIMessageChunk);
             const t = chunk.text;
             if (t) this.emit({ type: "token", nodeId: id, text: t });
@@ -330,7 +362,7 @@ class RunContext {
               let error = false;
               try {
                 if (!t) throw new Error(`Tool “${call.name}” isn't connected to ${node.data.label}.`);
-                const out = await t.invoke(call.args);
+                const out = await t.invoke(call.args, this.lc);
                 content = typeof out === "string" ? out : JSON.stringify(out);
               } catch (err) {
                 content = `Error: ${errorMessage(err)}`;
@@ -353,7 +385,7 @@ class RunContext {
           );
           const callId = uid("call");
           this.emit({ type: "tool_start", nodeId: id, callId, name: built.name, args: JSON.stringify(args).slice(0, 500) });
-          const out = await built.invoke(args as never);
+          const out = await built.invoke(args as never, this.lc);
           const text = typeof out === "string" ? out : JSON.stringify(out);
           this.emit({ type: "tool_end", nodeId: id, callId, name: built.name, output: text.slice(0, 2000), error: false });
           const outVar = toIdent(cfg<string>(node, "outputVar", ""), "");
@@ -394,7 +426,7 @@ class RunContext {
               ...snapshot,
               { role: "user", content: findings.map((f) => `## ${f.name}\n${f.text}`).join("\n\n") },
             ]),
-            { signal: this.signal },
+            this.lc,
           )) {
             const t = chunk.text;
             if (t) {
@@ -529,6 +561,18 @@ class RunContext {
             schema: zodFor(cfg<ParamDef[]>(t, "params", [])),
           }) as unknown as StructuredTool,
         ];
+      }
+      case "tool.composio": {
+        const apiKey = this.req.credentials.COMPOSIO_API_KEY;
+        if (!apiKey) throw new Error(`${t.data.label} needs COMPOSIO_API_KEY.`);
+        const kits = (cfg<string[]>(t, "toolkits", []) ?? []).map((k) => k.trim().toLowerCase()).filter(Boolean);
+        // Loaded on demand: only workflows with app integrations need it.
+        const [{ Composio }, { LangchainProvider }] = await Promise.all([import("@composio/core"), import("@composio/langchain")]);
+        const client = new Composio({ apiKey, provider: new LangchainProvider() });
+        const session = await client.create(cfg(t, "userId", "default") || "default", kits.length ? { toolkits: kits } : undefined);
+        const list = (await session.tools()) as unknown as StructuredTool[];
+        this.emit({ type: "log", level: "info", nodeId: ownerId, message: `Composio: ${list.length} tool(s)${kits.length ? ` for ${kits.join(", ")}` : ""}. Apps that aren't connected yet return a sign-in link.` });
+        return list;
       }
       case "tool.http": {
         const url = cfg(t, "url", "");
@@ -804,7 +848,7 @@ class RunContext {
     const recursion = node.type === "agent.react" ? Number(cfg(node, "maxIterations", 12)) * 2 + 1 : 50;
     // Sub-agents stream into their parent's node, labelled with their name.
     const source = node.id === reportTo ? undefined : String(cfg(node, "name", node.data.label));
-    return streamAgent(agent as unknown as StreamableAgent, messages, { recursionLimit: recursion, signal: this.signal }, {
+    return streamAgent(agent as unknown as StreamableAgent, messages, { recursionLimit: recursion, ...this.lc }, {
       onToken: (text) => this.emit({ type: "token", nodeId: reportTo, text, source }),
       onToolStart: (c) => this.emit({ type: "tool_start", nodeId: reportTo, callId: c.id, name: c.name, args: c.args.slice(0, 500), source }),
       onToolEnd: (r) => this.emit({ type: "tool_end", nodeId: reportTo, callId: r.id, name: r.name, output: r.output, error: r.error, source }),

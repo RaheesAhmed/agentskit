@@ -785,6 +785,23 @@ export const COMPONENTS: ComponentDef[] = [
     packages: ["langchain", "zod"],
   },
   {
+    type: "tool.composio",
+    category: "tools",
+    group: "Custom & APIs",
+    label: "App Integrations (Composio)",
+    description: "Connect 500+ apps — Gmail, Slack, GitHub, Notion, Google Calendar, Linear, HubSpot and more — with managed sign-in, through a Composio session.",
+    usage: "Use when the agent should act in real apps for a user. Each user ID gets its own connected accounts; the agent asks the user to connect an app the first time it needs it.",
+    icon: "Plug2",
+    provides: "tool",
+    fields: [
+      { key: "toolkits", label: "Apps", type: "list", placeholder: "gmail", help: "Toolkit slugs from composio.dev/toolkits, e.g. gmail, slack, github, notion, googlecalendar. Leave empty to let the agent discover any app." },
+      { key: "userId", label: "User ID", type: "text", placeholder: "default", help: "Whose connected accounts to use. In production, pass your signed-in user's ID." },
+    ],
+    defaults: { toolkits: ["gmail", "googlecalendar"], userId: "default" },
+    availability: "ready",
+    packages: ["@composio/core", "@composio/langchain"],
+  },
+  {
     type: "tool.api",
     category: "tools",
     group: "Custom & APIs",

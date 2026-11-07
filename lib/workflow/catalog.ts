@@ -392,6 +392,8 @@ export function prebuiltTool(id: string) {
 }
 
 export const PACKAGE_VERSIONS: Record<string, string> = {
+  "@composio/core": "^0.28.0",
+  "@composio/langchain": "^0.11.2",
   langchain: "^1.6.2",
   "@langchain/core": "^1.3.5",
   "@langchain/langgraph": "^1.7.1",
