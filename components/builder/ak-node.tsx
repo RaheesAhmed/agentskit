@@ -153,11 +153,13 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
   return (
     <div
       className={cn(
-        "group relative w-[260px] rounded-[14px] border bg-panel shadow-soft transition-[box-shadow,border-color]",
+        "group relative rounded-[14px] border bg-panel shadow-soft transition-[box-shadow,border-color]",
         selected ? "border-accent shadow-pop" : "border-line hover:border-line-strong",
         highlight && "ring-2 ring-warn",
         st?.ring,
         drop && "ring-2 ring-accent/40 hover:ring-4 hover:ring-accent/70",
+        // Room for every resource slot's label and + button.
+        slots.length >= 6 ? "w-[380px]" : slots.length === 5 ? "w-[320px]" : "w-[260px]",
         dropDimmed && "opacity-40",
       )}
       style={{ ["--node-color" as string]: color }}

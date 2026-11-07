@@ -29,6 +29,7 @@ export function workflowVariables(wf: Workflow): StateVar[] {
       if (c.output === "extract") for (const p of (c.extract as ParamDef[]) ?? []) imply(p.name, paramType(p.type), n.data.label);
     }
     if (n.type === "graph.runTool" && c.outputVar) imply(c.outputVar, "text", n.data.label);
+    if (n.type.startsWith("agent.")) for (const p of (c.structured as ParamDef[]) ?? []) imply(p.name, paramType(p.type), n.data.label);
     if (n.type === "graph.set") for (const a of (c.assignments as KeyValue[]) ?? []) imply(a.key, "text", n.data.label);
   }
   return [...out.values()];

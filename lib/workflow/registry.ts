@@ -11,11 +11,231 @@ export const CATEGORIES: { id: CategoryId; label: string; color: string; descrip
   { id: "rag", label: "Knowledge & RAG", color: "var(--cat-rag)", description: "Retrieval over your documents" },
   { id: "logic", label: "Logic & Flow", color: "var(--cat-logic)", description: "Control execution order" },
   { id: "skills", label: "Skills & Plugins", color: "var(--cat-skills)", description: "Extend agent capabilities" },
+  { id: "middleware", label: "Middleware", color: "var(--cat-middleware)", description: "Control how agents behave: approvals, limits, retries, fallbacks, guardrails" },
 ];
 
 export { PROVIDERS, providerInfo } from "./catalog";
 
 const OUT: PortDef[] = [{ id: "out", kind: "flow" }];
+
+const EXIT_OPTIONS = [
+  { value: "end", label: "Stop gracefully" },
+  { value: "error", label: "Throw an error" },
+];
+const mwDef = (d: Omit<ComponentDef, "category" | "provides" | "packages"> & { packages?: string[] }): ComponentDef => ({
+  category: "middleware",
+  provides: "middleware",
+  packages: ["langchain"],
+  ...d,
+});
+
+/** Prebuilt middleware from the `langchain` package, plus custom hooks. */
+const MIDDLEWARE: ComponentDef[] = [
+  mwDef({
+    type: "middleware.humanInTheLoop",
+    group: "Safety & control",
+    label: "Human Approval for Tools",
+    description: "Pauses before chosen tools run so a person can approve, edit or reject the call (humanInTheLoopMiddleware).",
+    usage: "Use for risky actions — sending email, payments, database writes. Needs Checkpoint or Conversation memory on the agent.",
+    icon: "ShieldCheck",
+    fields: [
+      { key: "tools", label: "Tools that need approval", type: "list", required: true, placeholder: "send_email", help: "Tool names exactly as the agent sees them." },
+      { key: "allowEdit", label: "Allow editing the arguments", type: "toggle" },
+      { key: "allowReject", label: "Allow rejecting the call", type: "toggle" },
+    ],
+    defaults: { tools: ["send_email"], allowEdit: true, allowReject: true },
+    availability: "export-only",
+    availabilityNote: "Approvals pause the agent between requests, so they run in exported code. Test runs execute these tools without pausing.",
+  }),
+  mwDef({
+    type: "middleware.pii",
+    group: "Safety & control",
+    label: "PII Protection",
+    description: "Detects personal data (emails, cards, IPs…) and redacts, masks, hashes or blocks it (piiMiddleware).",
+    usage: "Add one per data type you need to protect. Good for support, finance and health use cases.",
+    icon: "EyeOff",
+    fields: [
+      { key: "piiType", label: "Detect", type: "select", options: [
+        { value: "email", label: "Email addresses" },
+        { value: "credit_card", label: "Credit card numbers" },
+        { value: "ip", label: "IP addresses" },
+        { value: "mac_address", label: "MAC addresses" },
+        { value: "url", label: "URLs" },
+      ] },
+      { key: "strategy", label: "When found", type: "select", options: [
+        { value: "redact", label: "Redact — [REDACTED_EMAIL]" },
+        { value: "mask", label: "Mask — ****-1234" },
+        { value: "hash", label: "Hash — <email_hash:…>" },
+        { value: "block", label: "Block — stop with an error" },
+      ] },
+      { key: "applyToInput", label: "Check user input", type: "toggle" },
+      { key: "applyToOutput", label: "Check model output", type: "toggle" },
+      { key: "applyToToolResults", label: "Check tool results", type: "toggle" },
+    ],
+    defaults: { piiType: "email", strategy: "redact", applyToInput: true, applyToOutput: false, applyToToolResults: false },
+    availability: "ready",
+  }),
+  mwDef({
+    type: "middleware.moderation",
+    group: "Safety & control",
+    label: "OpenAI Moderation",
+    description: "Checks messages with OpenAI's moderation model and stops or replaces unsafe content (openAIModerationMiddleware).",
+    usage: "Add to public-facing agents. Needs an OpenAI key.",
+    icon: "ShieldAlert",
+    fields: [
+      { key: "checkInput", label: "Check user input", type: "toggle" },
+      { key: "checkOutput", label: "Check model output", type: "toggle" },
+      { key: "checkToolResults", label: "Check tool results", type: "toggle" },
+      { key: "exitBehavior", label: "On violation", type: "select", options: [
+        { value: "end", label: "Stop gracefully" },
+        { value: "replace", label: "Replace the content" },
+        { value: "error", label: "Throw an error" },
+      ] },
+    ],
+    defaults: { checkInput: true, checkOutput: true, checkToolResults: false, exitBehavior: "end" },
+    availability: "ready",
+  }),
+  mwDef({
+    type: "middleware.modelCallLimit",
+    group: "Limits & cost",
+    label: "Model Call Limit",
+    description: "Caps how many times the agent may call its model, per run or per conversation (modelCallLimitMiddleware).",
+    usage: "Prevents runaway loops and controls cost.",
+    icon: "Gauge",
+    fields: [
+      { key: "runLimit", label: "Max calls per run", type: "number", min: 1 },
+      { key: "threadLimit", label: "Max calls per conversation", type: "number", min: 1, help: "Needs conversation memory. Leave empty for no limit." },
+      { key: "exitBehavior", label: "When reached", type: "select", options: EXIT_OPTIONS },
+    ],
+    defaults: { runLimit: 10, threadLimit: "", exitBehavior: "end" },
+    availability: "ready",
+  }),
+  mwDef({
+    type: "middleware.toolCallLimit",
+    group: "Limits & cost",
+    label: "Tool Call Limit",
+    description: "Caps tool calls — for all tools or one specific tool (toolCallLimitMiddleware).",
+    usage: "Use to stop an agent from hammering an expensive API.",
+    icon: "Timer",
+    fields: [
+      { key: "toolName", label: "Only this tool", type: "text", placeholder: "Leave empty for all tools" },
+      { key: "runLimit", label: "Max calls per run", type: "number", min: 1 },
+      { key: "threadLimit", label: "Max calls per conversation", type: "number", min: 1 },
+      { key: "exitBehavior", label: "When reached", type: "select", options: EXIT_OPTIONS },
+    ],
+    defaults: { toolName: "", runLimit: 10, threadLimit: "", exitBehavior: "end" },
+    availability: "ready",
+  }),
+  mwDef({
+    type: "middleware.contextEditing",
+    group: "Limits & cost",
+    label: "Trim Old Tool Results",
+    description: "When the context gets long, clears older tool outputs and keeps the most recent ones (contextEditingMiddleware).",
+    usage: "For long tool-heavy conversations that would overflow the context window.",
+    icon: "Scissors",
+    fields: [
+      { key: "triggerTokens", label: "Start trimming at (tokens)", type: "number", min: 1000 },
+      { key: "keep", label: "Keep the latest N tool results", type: "number", min: 0 },
+    ],
+    defaults: { triggerTokens: 100000, keep: 3 },
+    availability: "ready",
+  }),
+  mwDef({
+    type: "middleware.toolRetry",
+    group: "Reliability",
+    label: "Retry Failed Tools",
+    description: "Retries failing tool calls with exponential backoff (toolRetryMiddleware).",
+    usage: "For flaky APIs and network tools.",
+    icon: "RotateCw",
+    fields: [
+      { key: "maxRetries", label: "Retries", type: "number", min: 0, max: 10 },
+      { key: "initialDelayMs", label: "First wait (ms)", type: "number", min: 0 },
+      { key: "backoffFactor", label: "Backoff factor", type: "number", min: 1, step: 0.5, advanced: true },
+    ],
+    defaults: { maxRetries: 2, initialDelayMs: 1000, backoffFactor: 2 },
+    availability: "ready",
+  }),
+  mwDef({
+    type: "middleware.modelRetry",
+    group: "Reliability",
+    label: "Retry Failed Model Calls",
+    description: "Retries model calls that fail with exponential backoff (modelRetryMiddleware).",
+    usage: "For rate limits and temporary provider errors.",
+    icon: "RotateCw",
+    fields: [
+      { key: "maxRetries", label: "Retries", type: "number", min: 0, max: 10 },
+      { key: "initialDelayMs", label: "First wait (ms)", type: "number", min: 0 },
+      { key: "backoffFactor", label: "Backoff factor", type: "number", min: 1, step: 0.5, advanced: true },
+    ],
+    defaults: { maxRetries: 2, initialDelayMs: 1000, backoffFactor: 2 },
+    availability: "ready",
+  }),
+  mwDef({
+    type: "middleware.modelFallback",
+    group: "Reliability",
+    label: "Model Fallback",
+    description: "If the main model fails, tries backup models in order (modelFallbackMiddleware).",
+    usage: "Connect one or more backup models — e.g. Anthropic behind OpenAI.",
+    icon: "GitFork",
+    slots: [{ id: "models", kind: "model", label: "Backups", multiple: true, required: true }],
+    fields: [],
+    defaults: {},
+    availability: "ready",
+  }),
+  mwDef({
+    type: "middleware.todoList",
+    group: "Planning",
+    label: "To-do Planning",
+    description: "Gives the agent a write_todos tool and instructions to plan and track multi-step work (todoListMiddleware).",
+    usage: "For complex tasks with many steps.",
+    icon: "ListChecks",
+    fields: [],
+    defaults: {},
+    availability: "ready",
+  }),
+  mwDef({
+    type: "middleware.toolSelector",
+    group: "Planning",
+    label: "Smart Tool Selection",
+    description: "A model picks the most relevant tools before each call so the agent isn't overwhelmed (llmToolSelectorMiddleware).",
+    usage: "For agents with many tools (10+). Optionally connect a cheaper model to do the picking.",
+    icon: "Filter",
+    slots: [{ id: "model", kind: "model", label: "Picker" }],
+    fields: [
+      { key: "maxTools", label: "Max tools per call", type: "number", min: 1 },
+      { key: "alwaysInclude", label: "Always include", type: "list", placeholder: "tool_name" },
+    ],
+    defaults: { maxTools: 3, alwaysInclude: [] },
+    availability: "ready",
+  }),
+  mwDef({
+    type: "middleware.anthropicCache",
+    group: "Limits & cost",
+    label: "Anthropic Prompt Caching",
+    description: "Caches the stable part of the prompt on Anthropic models to cut cost and latency (anthropicPromptCachingMiddleware).",
+    usage: "Use with Claude models and long instructions.",
+    icon: "Zap",
+    fields: [],
+    defaults: {},
+    availability: "ready",
+  }),
+  mwDef({
+    type: "middleware.custom",
+    group: "Custom",
+    label: "Custom Middleware",
+    description: "Your own hooks that run before/after each model call (createMiddleware).",
+    usage: "Logging, custom guardrails, injecting context. Each hook receives the agent state and may return updates.",
+    icon: "Braces",
+    fields: [
+      { key: "name", label: "Name", type: "text", required: true },
+      { key: "beforeModel", label: "Before each model call", type: "code", uploadable: true, help: "Function body; `state` is available. Return an update object or nothing." },
+      { key: "afterModel", label: "After each model response", type: "code", uploadable: true },
+    ],
+    defaults: { name: "my_middleware", beforeModel: "// console.log(`Calling the model with ${state.messages.length} messages`);\nreturn undefined;", afterModel: "return undefined;" },
+    availability: "export-only",
+    availabilityNote: "Custom code runs only in exported code; test runs skip it.",
+  }),
+];
 
 /** Which value a condition looks at: the latest message, or a state variable. */
 const SUBJECT_FIELD: ConfigField = { key: "subject", label: "Check", type: "variable", help: "The latest message, or one of your workflow variables." };
@@ -86,6 +306,13 @@ const agentBaseFields: ConfigField[] = [
 
 const outputFields: ConfigField[] = [
   {
+    key: "structured",
+    label: "Structured result",
+    type: "params",
+    advanced: true,
+    help: "Make the agent return these fields (responseFormat). Each one is saved to a workflow variable of the same name.",
+  },
+  {
     key: "outputMode",
     label: "Output",
     type: "select",
@@ -104,6 +331,7 @@ const agentSlots = (extra: PortDef[] = []): PortDef[] => [
   { id: "mcp", kind: "mcp", label: "MCP", multiple: true },
   { id: "memory", kind: "memory", label: "Memory", multiple: true },
   { id: "skills", kind: "skill", label: "Skills", multiple: true },
+  { id: "middleware", kind: "middleware", label: "Middleware", multiple: true },
   ...extra,
 ];
 
@@ -235,6 +463,7 @@ export const COMPONENTS: ComponentDef[] = [
       { id: "tools", kind: "tool", label: "Tools", multiple: true },
       { id: "mcp", kind: "mcp", label: "MCP", multiple: true },
       { id: "memory", kind: "memory", label: "Memory", multiple: true },
+      { id: "middleware", kind: "middleware", label: "Middleware", multiple: true },
       { id: "skills", kind: "skill", label: "Skills", multiple: true },
     ],
     fields: [
@@ -260,18 +489,24 @@ export const COMPONENTS: ComponentDef[] = [
       ...agentBaseFields,
       {
         key: "backend",
-        label: "Filesystem",
+        label: "Where the agent keeps files",
         type: "select",
         options: [
-          { value: "state", label: "Virtual (in agent state)" },
-          { value: "disk", label: "Local disk (FilesystemBackend)" },
+          { value: "state", label: "Virtual — per conversation (default)" },
+          { value: "store", label: "Persistent store — shared across conversations" },
+          { value: "disk", label: "Local disk folder" },
+          { value: "shell", label: "Local disk + shell commands (trusted machines only)" },
         ],
-        help: "Where the agent's files live. Skills require local disk.",
+        help: "Skills and memory files need a disk or store backend to persist.",
       },
-      { key: "rootDir", label: "Root directory", type: "text", placeholder: "./workspace", showIf: { key: "backend", equals: ["disk"] } },
+      { key: "rootDir", label: "Folder", type: "text", placeholder: "./workspace", showIf: { key: "backend", equals: ["disk", "shell"] } },
+      { key: "memoryFiles", label: "Memory files", type: "list", placeholder: "/AGENTS.md", help: "Loaded into the agent's context on every run (AGENTS.md style). The agent can update them to remember things." },
+      { key: "protectedPaths", label: "Read-only paths", type: "list", placeholder: "/docs/**", advanced: true, help: "The agent's file tools may read but never write these (glob patterns)." },
       ...outputFields,
     ],
     defaults: {
+      memoryFiles: [],
+      protectedPaths: [],
       name: "deep_agent",
       systemPrompt: "You are an expert researcher. Plan your work with todos, keep notes in files, and delegate focused sub-tasks to sub-agents.",
       backend: "state",
@@ -847,6 +1082,9 @@ export const COMPONENTS: ComponentDef[] = [
     availabilityNote: "Runs in test runs with uploaded documents and web pages (embeddings need an OpenAI key).",
     packages: ["@langchain/openai", "@langchain/classic", "@langchain/textsplitters", "langchain", "zod"],
   },
+
+  // ───────────────────────── Middleware (LangChain agent middleware)
+  ...MIDDLEWARE,
 
   // ───────────────────────── Logic
   {

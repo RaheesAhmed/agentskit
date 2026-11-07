@@ -7,6 +7,8 @@ export interface StreamHandlers {
   onToken: (text: string) => void;
   onToolStart: (call: { id: string; name: string; args: string }) => void;
   onToolEnd: (result: { id: string; name: string; output: string; error: boolean }) => void;
+  /** The agent's structured response (when it has a response format). */
+  onStructured?: (value: Record<string, unknown>) => void;
 }
 
 type MsgLike = {
@@ -33,6 +35,7 @@ export async function streamAgent(agent: StreamableAgent, messages: unknown[], c
   const started = new Map<string, string>();
   let finalText = "";
   let streamedSinceStep = "";
+  let structuredOut: Record<string, unknown> | undefined;
 
   for await (const chunk of stream) {
     if (!Array.isArray(chunk) || chunk.length !== 2) continue;
@@ -53,6 +56,11 @@ export async function streamAgent(agent: StreamableAgent, messages: unknown[], c
 
     if (mode === "updates") {
       for (const update of Object.values((payload ?? {}) as Record<string, unknown>)) {
+        const structured = (update as { structuredResponse?: unknown })?.structuredResponse;
+        if (structured && typeof structured === "object") {
+          structuredOut = structured as Record<string, unknown>;
+          h.onStructured?.(structuredOut);
+        }
         const list = (update as { messages?: unknown })?.messages;
         const msgs: MsgLike[] = Array.isArray(list) ? list : [];
         for (const m of msgs) {
@@ -77,5 +85,6 @@ export async function streamAgent(agent: StreamableAgent, messages: unknown[], c
       }
     }
   }
-  return finalText;
+  // With a response format, the structured object is the answer.
+  return structuredOut ? JSON.stringify(structuredOut, null, 2) : finalText;
 }

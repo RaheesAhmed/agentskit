@@ -5,7 +5,25 @@ import "server-only";
 // (local files, databases, custom code, stdio MCP) are reported as skipped —
 // never silently faked.
 
-import { createAgent, tool, type StructuredTool } from "langchain";
+import {
+  createAgent,
+  tool,
+  type StructuredTool,
+  piiMiddleware,
+  openAIModerationMiddleware,
+  modelCallLimitMiddleware,
+  toolCallLimitMiddleware,
+  contextEditingMiddleware,
+  ClearToolUsesEdit,
+  toolRetryMiddleware,
+  modelRetryMiddleware,
+  modelFallbackMiddleware,
+  todoListMiddleware,
+  llmToolSelectorMiddleware,
+  anthropicPromptCachingMiddleware,
+  summarizationMiddleware,
+} from "langchain";
+import { ChatOpenAI } from "@langchain/openai";
 import type { MCPAdapter } from "@langchain/mcp-adapters";
 import { streamAgent, type StreamableAgent } from "./stream-agent";
 import { OpenAIEmbeddings } from "@langchain/openai";
@@ -645,12 +663,96 @@ class RunContext {
     return prompt;
   }
 
+  /** Middleware instances for an agent, mirroring the exported code. */
+  private async middlewareFor(node: WorkflowNode): Promise<unknown[]> {
+    const out: unknown[] = [];
+    const num = (v: unknown) => (v === "" || v === undefined || v === null ? undefined : Number(v));
+    const clean = <T extends Record<string, unknown>>(o: T) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== "")) as T;
+    const say = (message: string) => this.emit({ type: "log", level: "info", nodeId: node.id, message });
+    const callLimit = Number(node.data.config.toolCallLimit ?? 0);
+    if (node.type === "agent.toolCalling" && callLimit > 0) out.push(toolCallLimitMiddleware({ runLimit: callLimit }));
+    const st = this.g.slot(node.id, "memory").find((m) => m.type === "memory.shortTerm");
+    if (st) {
+      const model = this.g.slot(st.id, "model").length ? await this.modelFor(st) : await this.modelFor(node);
+      out.push(summarizationMiddleware({ model, trigger: { tokens: Number(cfg(st, "triggerTokens", 4000)) }, keep: { messages: Number(cfg(st, "keepMessages", 20)) } }));
+    }
+    for (const mw of this.g.slot(node.id, "middleware")) {
+      const c = mw.data.config;
+      const exit = (c.exitBehavior as "end" | "error" | undefined) || "end";
+      switch (mw.type) {
+        case "middleware.humanInTheLoop":
+          say(`${mw.data.label}: approvals pause the run in exported code; test runs approve tool calls automatically.`);
+          break;
+        case "middleware.custom":
+          say(`${mw.data.label}: custom code runs in exported code only and was skipped.`);
+          break;
+        case "middleware.pii":
+          out.push(piiMiddleware(String(c.piiType || "email") as never, clean({ strategy: (c.strategy || "redact") as never, applyToInput: !!c.applyToInput, applyToOutput: !!c.applyToOutput, applyToToolResults: !!c.applyToToolResults })));
+          break;
+        case "middleware.moderation": {
+          const apiKey = this.req.credentials.OPENAI_API_KEY;
+          if (!apiKey) throw new Error(`${mw.data.label} needs OPENAI_API_KEY.`);
+          out.push(openAIModerationMiddleware({ model: new ChatOpenAI({ model: "gpt-5.4-mini", apiKey }), checkInput: !!c.checkInput, checkOutput: !!c.checkOutput, checkToolResults: !!c.checkToolResults, exitBehavior: (c.exitBehavior || "end") as never }));
+          break;
+        }
+        case "middleware.modelCallLimit":
+          out.push(modelCallLimitMiddleware(clean({ runLimit: num(c.runLimit), threadLimit: num(c.threadLimit), exitBehavior: exit })));
+          break;
+        case "middleware.toolCallLimit":
+          out.push(toolCallLimitMiddleware(clean({ toolName: (c.toolName as string) || undefined, runLimit: num(c.runLimit), threadLimit: num(c.threadLimit), exitBehavior: exit as never })));
+          break;
+        case "middleware.contextEditing":
+          out.push(contextEditingMiddleware({ edits: [new ClearToolUsesEdit({ trigger: { tokens: num(c.triggerTokens) ?? 100000 }, keep: { messages: num(c.keep) ?? 3 } })] }));
+          break;
+        case "middleware.toolRetry":
+        case "middleware.modelRetry": {
+          const opts = clean({ maxRetries: num(c.maxRetries), initialDelayMs: num(c.initialDelayMs), backoffFactor: num(c.backoffFactor) });
+          out.push(mw.type === "middleware.toolRetry" ? toolRetryMiddleware(opts) : modelRetryMiddleware(opts));
+          break;
+        }
+        case "middleware.modelFallback": {
+          const backups = [];
+          for (const m of this.g.slot(mw.id, "models")) {
+            const cached = this.models.get(m.id) ?? (await buildModel(m, this.req.credentials));
+            this.models.set(m.id, cached);
+            backups.push(cached);
+          }
+          if (backups.length) out.push(modelFallbackMiddleware(...(backups as [ChatModel])));
+          break;
+        }
+        case "middleware.todoList":
+          out.push(todoListMiddleware());
+          break;
+        case "middleware.toolSelector": {
+          const always = ((c.alwaysInclude as string[]) ?? []).filter(Boolean);
+          const model = this.g.slot(mw.id, "model").length ? await this.modelFor(mw) : undefined;
+          out.push(llmToolSelectorMiddleware(clean({ maxTools: num(c.maxTools), alwaysInclude: always.length ? always : undefined, model })));
+          break;
+        }
+        case "middleware.anthropicCache":
+          if (this.providerOf(node) === "anthropic") out.push(anthropicPromptCachingMiddleware());
+          else say(`${mw.data.label} only applies to Anthropic models and was skipped.`);
+          break;
+      }
+    }
+    return out;
+  }
+
+  /** Zod schema for an agent's structured output, if it declares one. */
+  private responseFormatFor(node: WorkflowNode) {
+    const params = ((node.data.config.structured as ParamDef[]) ?? []).filter((p) => p.name);
+    return params.length ? zodFor(params) : undefined;
+  }
+
   private async buildAgent(node: WorkflowNode) {
     const cached = this.agents.get(node.id);
     if (cached) return cached;
     const model = await this.modelFor(node);
     const tools = await this.toolsFor(node);
     const name = toIdent(cfg(node, "name", node.data.label));
+    const middleware = (await this.middlewareFor(node)) as never[];
+    const responseFormat = this.responseFormatFor(node) as never;
+    const extra = { middleware, ...(responseFormat ? { responseFormat } : {}) };
     let agent;
     if (node.type === "agent.supervisor") {
       const subs = this.g.slot(node.id, "agents").filter((s) => s.type === "agent.sub");
@@ -663,7 +765,7 @@ class RunContext {
           ) as unknown as StructuredTool,
         );
       }
-      agent = createAgent({ name, model, tools, systemPrompt: this.promptFor(node) });
+      agent = createAgent({ name, model, tools, systemPrompt: this.promptFor(node), ...extra });
     } else if (node.type === "agent.deep") {
       const subs = this.g.slot(node.id, "agents").filter((s) => s.type === "agent.sub");
       const subagents = [];
@@ -674,16 +776,18 @@ class RunContext {
           systemPrompt: this.promptFor(s),
           tools: await this.toolsFor(s),
           ...(this.g.slot(s.id, "model").length ? { model: await this.modelFor(s) } : {}),
+          middleware: (await this.middlewareFor(s)) as never[],
         });
       }
-      if (cfg(node, "backend") === "disk") {
-        this.emit({ type: "log", level: "info", nodeId: node.id, message: "Test runs use the virtual filesystem; skills are added to the instructions." });
+      const backendKind = cfg(node, "backend", "state");
+      if (backendKind !== "state") {
+        this.emit({ type: "log", level: "info", nodeId: node.id, message: "Test runs use an in-memory filesystem; the exported agent uses the backend you chose." });
       }
       // Loaded on demand: deepagents pulls in a large dependency tree.
       const { createDeepAgent } = await import("deepagents");
-      agent = createDeepAgent({ name, model, tools, systemPrompt: this.promptFor(node), subagents });
+      agent = createDeepAgent({ name, model, tools, systemPrompt: this.promptFor(node), subagents, ...extra });
     } else {
-      agent = createAgent({ name, model, tools, systemPrompt: this.promptFor(node) });
+      agent = createAgent({ name, model, tools, systemPrompt: this.promptFor(node), ...extra });
     }
     const wrapped = agent as unknown as { invoke: (input: { messages: RunMessage[] }, config?: Record<string, unknown>) => Promise<{ messages: unknown[] }> };
     this.agents.set(node.id, wrapped);
@@ -704,6 +808,11 @@ class RunContext {
       onToken: (text) => this.emit({ type: "token", nodeId: reportTo, text, source }),
       onToolStart: (c) => this.emit({ type: "tool_start", nodeId: reportTo, callId: c.id, name: c.name, args: c.args.slice(0, 500), source }),
       onToolEnd: (r) => this.emit({ type: "tool_end", nodeId: reportTo, callId: r.id, name: r.name, output: r.output, error: r.error, source }),
+      onStructured: (value) => {
+        // Structured fields become workflow variables, like the exported graph.
+        for (const [k, val] of Object.entries(value)) this.vars[toIdent(k)] = val;
+        this.emit({ type: "log", level: "info", nodeId: reportTo, message: `Structured output: ${JSON.stringify(value).slice(0, 400)}` });
+      },
     }).then((answer) => {
       if (remembers) this.subHistory.set(node.id, [...prior, ...input.filter((m) => m.role === "user"), { role: "assistant", content: answer }]);
       return answer;
