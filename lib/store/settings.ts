@@ -2,10 +2,7 @@
 
 import { createLocalStore } from "./local";
 
-export type ThemePref = "system" | "light" | "dark";
-
 export interface Settings {
-  theme: ThemePref;
   snapToGrid: boolean;
   showMinimap: boolean;
   autosave: boolean;
@@ -19,7 +16,6 @@ export interface Settings {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  theme: "system",
   snapToGrid: true,
   showMinimap: true,
   autosave: true,
@@ -44,17 +40,10 @@ export function getSettings(): Settings {
 
 export function updateSettings(patch: Partial<Settings>) {
   store.update((s) => ({ ...s, ...patch }));
-  if (patch.theme) applyTheme(patch.theme);
 }
 
 export function resetSettings() {
   store.reset();
-  applyTheme("system");
-}
-
-export function applyTheme(theme: ThemePref) {
-  const dark = theme === "dark" || (theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-  document.documentElement.dataset.theme = dark ? "dark" : "light";
 }
 
 /**
