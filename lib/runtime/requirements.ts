@@ -2,6 +2,7 @@ import { WorkflowGraph, cfg } from "../workflow/graph";
 import { getComponent } from "../workflow/registry";
 import { prebuiltTool, providerInfo, providerKeyEnv } from "../workflow/catalog";
 import type { Workflow } from "../workflow/types";
+import { voiceConfig } from "../workflow/voice";
 
 export interface RunRequirements {
   credentials: { name: string; reason: string }[];
@@ -69,6 +70,7 @@ export function runRequirements(wf: Workflow): RunRequirements {
       });
     }
   }
+  if (voiceConfig(wf)) need("OPENAI_API_KEY", "Voice (speech-to-text and text-to-speech)");
   const hasMemory = g.memoryNodes().some((m) => ["memory.conversation", "memory.shortTerm", "memory.persistent", "memory.checkpoint"].includes(m.type));
   return {
     credentials: [...creds.entries()].map(([name, reason]) => ({ name, reason })),

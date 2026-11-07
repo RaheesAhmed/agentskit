@@ -7,6 +7,7 @@ import { getComponent, flowOutputs, isAgentType } from "../workflow/registry";
 import { PACKAGE_VERSIONS, envsIn, packageOf, prebuiltTool, printExpr, providerInfo, providerKeyEnv, refsIn, type Ref } from "../workflow/catalog";
 import { migrateWorkflow } from "../workflow/migrate";
 import { workflowVariables } from "../workflow/state";
+import { voiceConfig } from "../workflow/voice";
 import type { KeyValue, ParamDef, Project, RouteDef, RuleDef, StateVar, UploadRef, WorkflowNode } from "../workflow/types";
 import { toCamel, toIdent } from "../utils";
 
@@ -35,6 +36,9 @@ export interface GenerateOptions {
 
 // ─────────────────────────── string helpers
 const str = (s: unknown) => JSON.stringify(String(s ?? ""));
+/** HTML-escaped text that is also safe inside a generated template literal. */
+const escapeTpl = (s: string) =>
+  s.replace(/[&<>"'`$\\]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "`": "&#96;", $: "&#36;", "\\": "&#92;" })[c]!);
 function tpl(s: string) {
   return "`" + String(s ?? "").replace(/\\/g, "\\\\").replace(/`/g, "\\`").replace(/\$\{/g, "\\${") + "`";
 }
@@ -1147,6 +1151,153 @@ ${
 }
 `;
 
+  // ── voice (speech-to-text → graph → text-to-speech)
+  const voice = voiceConfig(g.wf);
+  let voiceFile = "";
+  let voiceServerFile = "";
+  if (voice) {
+    env.set("OPENAI_API_KEY", "OpenAI API key (speech-to-text and text-to-speech)");
+    voiceFile = `// Voice I/O with OpenAI's audio APIs: the "sandwich" voice agent
+// architecture — speech-to-text → your workflow → text-to-speech.
+// https://docs.langchain.com/oss/javascript/langchain/voice-agent
+
+const OPENAI = "https://api.openai.com/v1";
+
+export const voice = {
+  sttModel: ${str(voice.sttModel)},
+  ttsModel: ${str(voice.ttsModel)},
+  voice: ${str(voice.voice)},
+  instructions: ${str(voice.instructions)},
+  language: ${str(voice.language)},
+};
+
+function apiKey() {
+  const key = process.env.OPENAI_API_KEY;
+  if (!key) throw new Error("Set OPENAI_API_KEY in .env to use voice.");
+  return key;
+}
+
+async function failure(res${T(": Response")}) {
+  const text = await res.text();
+  return new Error(\`OpenAI audio request failed (\${res.status}): \${text.slice(0, 300)}\`);
+}
+
+/** Speech → text. */
+export async function transcribe(audio${T(": Blob")}, filename = "speech.webm")${T(": Promise<string>")} {
+  const form = new FormData();
+  form.set("file", audio, filename);
+  form.set("model", voice.sttModel);
+  if (voice.language) form.set("language", voice.language);
+  const res = await fetch(\`\${OPENAI}/audio/transcriptions\`, { method: "POST", headers: { Authorization: \`Bearer \${apiKey()}\` }, body: form });
+  if (!res.ok) throw await failure(res);
+  const json = (await res.json())${T(" as { text?: string }")};
+  return (json.text ?? "").trim();
+}
+
+/** Text → speech (MP3). Long answers are trimmed to the 4096-character limit. */
+export async function speak(text${T(": string")})${T(": Promise<Buffer>")} {
+  const res = await fetch(\`\${OPENAI}/audio/speech\`, {
+    method: "POST",
+    headers: { Authorization: \`Bearer \${apiKey()}\`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: voice.ttsModel,
+      voice: voice.voice,
+      input: text.slice(0, 4096),
+      response_format: "mp3",
+      ...(voice.instructions && voice.ttsModel === "gpt-4o-mini-tts" ? { instructions: voice.instructions } : {}),
+    }),
+  });
+  if (!res.ok) throw await failure(res);
+  return Buffer.from(await res.arrayBuffer());
+}
+`;
+    voiceServerFile = `import "dotenv/config";
+import http from "node:http";
+import { randomUUID } from "node:crypto";
+import { graph } from "./graph.js";
+import { transcribe, speak } from "./voice.js";
+
+// A tiny voice app: open http://localhost:3000, hold the button, talk.
+// POST /voice takes raw audio and returns spoken MP3, with the transcript and
+// text answer in the X-Transcript / X-Answer headers (URI-encoded).
+
+const PORT = Number(process.env.PORT ?? 3000);
+const MAX_BYTES = 15 * 1024 * 1024;
+
+const page = \`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeTpl(project.name)}</title>
+<style>body{font:16px system-ui;max-width:560px;margin:10vh auto;padding:0 16px;color:#222}button{font:inherit;padding:16px 28px;border-radius:999px;border:0;background:#111;color:#fff;cursor:pointer}button.on{background:#d33}p{line-height:1.5}.me{color:#666}</style></head>
+<body><h1>${escapeTpl(project.name)}</h1><p>Hold the button and speak.</p><button id="b">Hold to talk</button><div id="log"></div>
+<script>
+const b = document.getElementById("b"), log = document.getElementById("log");
+const thread = crypto.randomUUID();
+let rec, chunks = [];
+async function start() {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  rec = new MediaRecorder(stream); chunks = [];
+  rec.ondataavailable = (e) => chunks.push(e.data);
+  rec.onstop = async () => {
+    stream.getTracks().forEach((t) => t.stop());
+    b.textContent = "Thinking…";
+    const res = await fetch("/voice", { method: "POST", headers: { "Content-Type": rec.mimeType, "X-Thread-Id": thread }, body: new Blob(chunks, { type: rec.mimeType }) });
+    b.textContent = "Hold to talk";
+    if (!res.ok) { log.insertAdjacentHTML("beforeend", "<p>Error: " + (await res.text()) + "</p>"); return; }
+    const say = (t) => { const p = document.createElement("p"); p.textContent = t; return p; };
+    const me = say("You: " + decodeURIComponent(res.headers.get("X-Transcript") || "")); me.className = "me";
+    log.append(me, say("Agent: " + decodeURIComponent(res.headers.get("X-Answer") || "")));
+    new Audio(URL.createObjectURL(await res.blob())).play();
+  };
+  rec.start(); b.classList.add("on"); b.textContent = "Listening…";
+}
+function stop() { if (rec && rec.state === "recording") { rec.stop(); b.classList.remove("on"); } }
+b.onpointerdown = start; b.onpointerup = stop; b.onpointerleave = stop;
+</script></body></html>\`;
+
+async function readBody(req${T(": http.IncomingMessage")})${T(": Promise<Buffer>")} {
+  const chunks${T(": Buffer[]")} = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > MAX_BYTES) throw new Error("Recording is too long");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+http
+  .createServer(async (req, res) => {
+    try {
+      if (req.method === "GET" && req.url === "/") {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(page);
+        return;
+      }
+      if (req.method !== "POST" || req.url !== "/voice") {
+        res.writeHead(404).end("Not found");
+        return;
+      }
+      const type = String(req.headers["content-type"] ?? "audio/webm");
+      const audio = new Blob([new Uint8Array(await readBody(req))], { type });
+      const ext = type.includes("mp4") ? "m4a" : type.includes("ogg") ? "ogg" : type.includes("wav") ? "wav" : type.includes("mpeg") ? "mp3" : "webm";
+      const transcript = await transcribe(audio, \`speech.\${ext}\`);
+      if (!transcript) {
+        res.writeHead(422).end("No speech detected");
+        return;
+      }
+      const thread = String(req.headers["x-thread-id"] ?? randomUUID()).slice(0, 100);
+      const result = await graph.invoke({ messages: [{ role: "user", content: transcript }] }, { configurable: { thread_id: thread } });
+      const answer = result.messages.at(-1)?.text ?? "";
+      const mp3 = await speak(answer || "Sorry, I don't have an answer for that.");
+      res
+        .writeHead(200, { "Content-Type": "audio/mpeg", "X-Transcript": encodeURIComponent(transcript), "X-Answer": encodeURIComponent(answer.slice(0, 4000)) })
+        .end(mp3);
+    } catch (err) {
+      console.error(err);
+      res.writeHead(500).end(err instanceof Error ? err.message : "Voice request failed");
+    }
+  })
+  .listen(PORT, () => console.log(\`Voice agent ready on http://localhost:\${PORT}\`));
+`;
+  }
+
   // ── helpers
   const helperFns: Record<string, string> = {
     env: `/** Replaces \${VAR} with process.env.VAR so secrets stay out of code. */
@@ -1262,7 +1413,11 @@ export async function loadDocuments({ files = [], urls = [] }${T(": { files?: st
       private: true,
       type: "module",
       description: project.description || `${project.name} — exported from AgentsKit`,
-      scripts: ts ? { start: "tsx src/index.ts", typecheck: "tsc --noEmit" } : { start: "node src/index.js" },
+      scripts: {
+        ...(ts ? { start: "tsx src/index.ts" } : { start: "node src/index.js" }),
+        ...(voice ? { voice: ts ? "tsx src/voice-server.ts" : "node src/voice-server.js" } : {}),
+        ...(ts ? { typecheck: "tsc --noEmit" } : {}),
+      },
       engines: { node: ">=20" },
       dependencies,
       ...(ts ? { devDependencies } : {}),
@@ -1302,6 +1457,7 @@ export async function loadDocuments({ files = [], urls = [] }${T(": { files?: st
   if (mcpFile) files.push({ path: src("mcp"), content: mcpFile, language: lang });
   if (knowledgeFile) files.push({ path: src("knowledge"), content: knowledgeFile, language: lang });
   if (memNodes.length) files.push({ path: src("memory"), content: memoryFile, language: lang });
+  if (voice) files.push({ path: src("voice"), content: voiceFile, language: lang }, { path: src("voice-server"), content: voiceServerFile, language: lang });
   if (helpersFile) files.push({ path: `src/lib/helpers.${ext}`, content: helpersFile, language: lang });
   files.push(...skillFiles, ...dataFiles);
   files.push({ path: "package.json", content: packageJson + "\n", language: "json" });
@@ -1310,7 +1466,7 @@ export async function loadDocuments({ files = [], urls = [] }${T(": { files?: st
   files.push({ path: ".gitignore", content: "node_modules\n.env\n", language: "text" });
   files.push({
     path: "README.md",
-    content: readme(project, envVars, files, warnings, { hasApproval, ts, localFiles: ragNodes.flatMap((r) => cfg<string[]>(r, "files", []) ?? []) }),
+    content: readme(project, envVars, files, warnings, { hasApproval, voice: !!voice, ts, localFiles: ragNodes.flatMap((r) => cfg<string[]>(r, "files", []) ?? []) }),
     language: "markdown",
   });
 
@@ -1352,7 +1508,7 @@ function readme(
   envVars: { name: string; description: string }[],
   files: GeneratedFile[],
   warnings: string[],
-  extra: { hasApproval: boolean; ts: boolean; localFiles: string[] },
+  extra: { hasApproval: boolean; voice: boolean; ts: boolean; localFiles: string[] },
 ) {
   const ext = extra.ts ? "ts" : "js";
   const desc: Record<string, string> = {
@@ -1365,6 +1521,8 @@ function readme(
     [`src/knowledge.${ext}`]: "Document loading, splitting and vector stores",
     [`src/memory.${ext}`]: "Checkpointers and stores",
     [`src/lib/helpers.${ext}`]: "Small shared helpers",
+    [`src/voice.${ext}`]: "Speech-to-text and text-to-speech (OpenAI audio)",
+    [`src/voice-server.${ext}`]: "Voice web app and POST /voice endpoint",
   };
   const dataFiles = files.filter((f) => f.path.startsWith("data/"));
   return `# ${project.name}
@@ -1387,7 +1545,7 @@ ${envVars.length ? `\n### Environment variables\n\n| Variable | Purpose |\n| ---
 \`\`\`bash
 npm start -- "your question here"
 \`\`\`
-${extra.ts ? "\nType-check with `npm run typecheck`.\n" : ""}${extra.hasApproval ? "\nThe workflow pauses at the Human Approval step and asks for a yes/no answer in the terminal.\n" : ""}
+${extra.voice ? "\n### Voice\n\n```bash\nnpm run voice\n```\n\nOpens a push-to-talk page on http://localhost:3000. Speech is transcribed, sent through the workflow and the answer is spoken back. Apps can also `POST /voice` with raw audio and get MP3 back.\n" : ""}${extra.ts ? "\nType-check with `npm run typecheck`.\n" : ""}${extra.hasApproval ? "\nThe workflow pauses at the Human Approval step and asks for a yes/no answer in the terminal.\n" : ""}
 ## Project structure
 
 | File | What it contains |
