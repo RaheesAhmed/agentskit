@@ -1,15 +1,18 @@
 import { forwardRef, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { cn } from "@/lib/utils";
 
+/** Full width unless the caller sets its own width. */
+const width = (className?: string) => (/(^|\s)w-/.test(className ?? "") ? "" : "w-full");
+
 const base =
-  "w-full rounded-lg border border-line bg-panel px-3 text-sm text-fg placeholder:text-faint transition-colors hover:border-line-strong focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 disabled:opacity-60";
+  "rounded-lg border border-line bg-panel px-3 text-sm text-fg placeholder:text-faint transition-colors hover:border-line-strong focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 disabled:opacity-60";
 
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(function Input({ className, ...p }, ref) {
-  return <input ref={ref} className={cn(base, "h-9", className)} {...p} />;
+  return <input ref={ref} className={cn(base, width(className), "h-9", className)} {...p} />;
 });
 
 export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(function Textarea({ className, ...p }, ref) {
-  return <textarea ref={ref} className={cn(base, "min-h-[88px] resize-y py-2 leading-relaxed", className)} {...p} />;
+  return <textarea ref={ref} className={cn(base, width(className), "min-h-[88px] resize-y py-2 leading-relaxed", className)} {...p} />;
 });
 
 export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSelectElement>>(function Select({ className, children, ...p }, ref) {
@@ -18,6 +21,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSel
       ref={ref}
       className={cn(
         base,
+        width(className),
         "h-9 appearance-none bg-[length:16px] bg-[right_8px_center] bg-no-repeat pr-8",
         "bg-[url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E\")]",
         className,

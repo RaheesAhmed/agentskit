@@ -4,32 +4,39 @@ import { BaseEdge, EdgeLabelRenderer, getBezierPath, getSmoothStepPath, type Edg
 import { X } from "lucide-react";
 import { useBuilder, type AkEdge } from "@/lib/builder/store";
 import { useSettings } from "@/lib/store/settings";
-import { cn } from "@/lib/utils";
+import { categoryOf } from "@/lib/workflow/registry";
 
-export function AkEdgeComponent({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, selected, data, markerEnd }: EdgeProps<AkEdge>) {
+export function AkEdgeComponent({ id, source, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, selected, data }: EdgeProps<AkEdge>) {
   const { edgeStyle } = useSettings();
   const active = useBuilder((s) => s.activeEdges.includes(id));
+  const sourceKind = useBuilder((s) => s.nodes.find((n) => n.id === source)?.data.kind);
   const deleteEdge = useBuilder((s) => s.deleteEdge);
   const resource = data?.resource;
+
+  // Resources (models, tools, memory…) use rounded right-angle routes, which
+  // stay tidy when the provider sits below or beside its consumer.
   const [path, lx, ly] =
-    edgeStyle === "bezier" || resource
-      ? getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })
-      : getSmoothStepPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, borderRadius: edgeStyle === "step" ? 0 : 14, offset: 24 });
+    resource || edgeStyle !== "bezier"
+      ? getSmoothStepPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, borderRadius: edgeStyle === "step" && !resource ? 0 : 16, offset: resource ? 18 : 24 })
+      : getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition });
+
+  const tint = resource ? (categoryOf(sourceKind ?? "")?.color ?? "var(--faint)") : "var(--faint)";
+  const stroke = active || selected ? "var(--accent)" : tint;
 
   return (
     <>
       <BaseEdge
         id={id}
         path={path}
-        markerEnd={markerEnd}
-        className={cn(active && "running")}
+        className={active ? "running" : undefined}
         style={{
-          stroke: active ? "var(--accent)" : selected ? "var(--accent)" : undefined,
-          strokeWidth: selected ? 2.25 : undefined,
-          strokeDasharray: resource && !active ? "5 4" : active ? "6 4" : undefined,
+          stroke,
+          strokeWidth: selected ? 2.5 : resource ? 1.6 : 2,
+          strokeOpacity: resource && !selected && !active ? 0.55 : 1,
+          strokeDasharray: active ? "6 4" : undefined,
           animation: active ? "dash 0.6s linear infinite" : undefined,
         }}
-        interactionWidth={18}
+        interactionWidth={20}
       />
       {selected && (
         <EdgeLabelRenderer>

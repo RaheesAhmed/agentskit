@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Play, Square, KeyRound, Check, X, Loader2, AlertCircle, MinusCircle, Pause, Wrench, ExternalLink, RotateCcw, MessageSquare, Info, ChevronDown } from "lucide-react";
+import { Maximize2, Minimize2, Play, Square, KeyRound, Check, X, Loader2, AlertCircle, MinusCircle, Pause, Wrench, ExternalLink, RotateCcw, MessageSquare, Info, ChevronDown } from "lucide-react";
 import { useBuilder, toWorkflow, type ToolActivity } from "@/lib/builder/store";
 import { runRequirements } from "@/lib/runtime/requirements";
 import { credentialInfo, type RunEvent, type RunMessage, type ResumeState } from "@/lib/runtime/events";
@@ -20,6 +20,8 @@ export function BottomPanel({
   tab,
   setTab,
   onClose,
+  maximized,
+  onToggleMaximize,
   validation,
   onFocusNode,
   projectId,
@@ -28,6 +30,8 @@ export function BottomPanel({
   tab: Tab;
   setTab: (t: Tab) => void;
   onClose: () => void;
+  maximized: boolean;
+  onToggleMaximize: () => void;
   validation: ValidationResult;
   onFocusNode: (id: string) => void;
   projectId: string;
@@ -58,7 +62,10 @@ export function BottomPanel({
           </button>
         ))}
         <div className="flex-1" />
-        <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close panel">
+        <Button variant="ghost" size="icon-sm" onClick={onToggleMaximize} aria-label={maximized ? "Restore panel" : "Maximize panel"} title={maximized ? "Restore" : "Maximize"}>
+          {maximized ? <Minimize2 /> : <Maximize2 />}
+        </Button>
+        <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close panel" title="Close">
           <ChevronDown />
         </Button>
       </div>

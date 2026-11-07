@@ -112,6 +112,12 @@ body {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+/* Text fields draw their own focus ring. */
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: none;
+}
 
 /* ───────── React Flow theme */
 .react-flow {
@@ -141,9 +147,6 @@ body {
 }
 .react-flow__edge-path {
   transition: stroke 120ms ease;
-}
-.react-flow__edge.resource .react-flow__edge-path {
-  stroke-dasharray: 5 4;
 }
 .react-flow__edge.running .react-flow__edge-path {
   stroke: var(--accent);

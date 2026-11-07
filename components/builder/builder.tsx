@@ -15,7 +15,7 @@ import {
   type EdgeTypes,
 } from "@xyflow/react";
 import {
-  ArrowLeft, Undo2, Redo2, ZoomIn, ZoomOut, Maximize, Workflow, ShieldCheck, Play, Code2, MoreHorizontal, PanelLeft, PanelRight,
+  ArrowLeft, Plus, Undo2, Redo2, ZoomIn, ZoomOut, Maximize, Workflow, ShieldCheck, Play, Code2, MoreHorizontal, PanelLeft, PanelRight,
   Copy, Download, Trash2, Keyboard, Check, Loader2, CircleAlert, LayoutTemplate,
 } from "lucide-react";
 import { useBuilder, toWorkflow, isValidConnection, findCompatibleConnection, type AkNode, type AkEdge } from "@/lib/builder/store";
@@ -32,6 +32,8 @@ import { AkEdgeComponent } from "./ak-edge";
 import { ComponentLibrary, DND_TYPE } from "./library";
 import { Inspector } from "./inspector";
 import { BottomPanel } from "./test-panel";
+import { ResizableBottom } from "./resizable-panel";
+import { ComponentPicker } from "./component-picker";
 import { ExportDialog } from "./export-dialog";
 import { Button, buttonClass } from "../ui/button";
 import { Menu } from "../ui/menu";
@@ -110,6 +112,7 @@ function BuilderInner({ project }: { project: Project }) {
   const [showLibrary, setShowLibrary] = useState(true);
   const [showInspector, setShowInspector] = useState(true);
   const [bottom, setBottom] = useState<null | "test" | "logs" | "problems">(null);
+  const [panelMax, setPanelMax] = useState(false);
   const [exporting, setExporting] = useState<Project | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [shortcuts, setShortcuts] = useState(false);
@@ -183,6 +186,14 @@ function BuilderInner({ project }: { project: Project }) {
     return start;
   }, [rf]);
 
+  /** Opens the component picker at a screen point; new nodes go to free space nearby. */
+  const openPickerAt = useCallback(
+    (x: number, y: number) => {
+      useBuilder.getState().openPicker({ x, y, mode: "free", position: centerPosition() });
+    },
+    [centerPosition],
+  );
+
   const focusNode = useCallback(
     (nodeId: string) => {
       const n = useBuilder.getState().nodes.find((x) => x.id === nodeId);
@@ -253,13 +264,17 @@ function BuilderInner({ project }: { project: Project }) {
         select([]);
       } else if (!mod && e.key.toLowerCase() === "f") {
         rf.fitView({ padding: 0.2, duration: 300, maxZoom: 1 });
+      } else if (e.key === "Tab" && !mod) {
+        e.preventDefault();
+        const rect = wrapper.current?.getBoundingClientRect();
+        if (rect) openPickerAt(rect.left + rect.width / 2 - 170, rect.top + 80);
       } else if (e.key === "?") {
         setShortcuts(true);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [deleteNodes, duplicateNodes, onEdgesChange, redo, undo, rf, save, select]);
+  }, [deleteNodes, duplicateNodes, onEdgesChange, redo, undo, rf, save, select, openPickerAt]);
 
   const onDrop = useCallback(
     (e: React.DragEvent) => {
@@ -325,22 +340,6 @@ function BuilderInner({ project }: { project: Project }) {
           </Button>
           <Button variant="ghost" size="icon" onClick={redo} disabled={!canRedo} aria-label="Redo" title="Redo (⌘⇧Z)">
             <Redo2 />
-          </Button>
-          <div className="mx-1 h-5 w-px bg-line" />
-          <Button variant="ghost" size="icon" onClick={() => rf.zoomOut({ duration: 200 })} aria-label="Zoom out" title="Zoom out">
-            <ZoomOut />
-          </Button>
-          <button onClick={() => rf.zoomTo(1, { duration: 200 })} className="w-12 text-center font-mono text-[12px] text-muted hover:text-fg" title="Reset to 100%">
-            {Math.round(zoom * 100)}%
-          </button>
-          <Button variant="ghost" size="icon" onClick={() => rf.zoomIn({ duration: 200 })} aria-label="Zoom in" title="Zoom in">
-            <ZoomIn />
-          </Button>
-          <Button variant="ghost" size="icon" onClick={() => rf.fitView({ padding: 0.2, duration: 300, maxZoom: 1 })} aria-label="Fit canvas" title="Fit canvas (F)">
-            <Maximize />
-          </Button>
-          <Button variant="ghost" size="icon" onClick={arrange} aria-label="Auto-arrange" title="Auto-arrange nodes">
-            <Workflow />
           </Button>
           <div className="mx-1 h-5 w-px bg-line" />
         </div>
@@ -426,6 +425,12 @@ function BuilderInner({ project }: { project: Project }) {
               }}
               proOptions={{ hideAttribution: true }}
               onPaneClick={() => window.innerWidth < 1024 && setShowLibrary(false)}
+              zoomOnDoubleClick={false}
+              onDoubleClick={(e) => {
+                if (!(e.target as HTMLElement).classList.contains("react-flow__pane")) return;
+                const p = rf.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+                useBuilder.getState().openPicker({ x: e.clientX, y: e.clientY, mode: "free", position: { x: p.x - 130, y: p.y - 40 } });
+              }}
             >
               <Background variant={BackgroundVariant.Dots} gap={22} size={1.4} color="var(--grid)" />
               {settings.showMinimap && (
@@ -443,19 +448,24 @@ function BuilderInner({ project }: { project: Project }) {
               )}
             </ReactFlow>
             {nodes.length <= 2 && edges.length === 0 && <EmptyCanvasHint />}
+            <CanvasControls zoom={zoom} onArrange={arrange} onAdd={(x, y) => openPickerAt(x, y)} />
           </div>
           {bottom && (
-            <div className="h-[42vh] min-h-[260px] shrink-0">
+            <ResizableBottom maximized={panelMax}>
+              {() => (
               <BottomPanel
                 tab={bottom}
                 setTab={setBottom}
                 onClose={() => setBottom(null)}
+                maximized={panelMax}
+                onToggleMaximize={() => setPanelMax((m) => !m)}
                 validation={validation}
                 onFocusNode={focusNode}
                 projectId={project.id}
                 projectName={name}
               />
-            </div>
+              )}
+            </ResizableBottom>
           )}
         </div>
 
@@ -466,6 +476,7 @@ function BuilderInner({ project }: { project: Project }) {
         )}
       </div>
 
+      <ComponentPicker />
       {exporting && <ExportDialog project={exporting} onClose={() => setExporting(null)} />}
       <ConfirmDialog
         open={confirmDelete}
@@ -498,6 +509,41 @@ function BuilderInner({ project }: { project: Project }) {
           ))}
         </div>
       </Dialog>
+    </div>
+  );
+}
+
+function CanvasControls({ zoom, onArrange, onAdd }: { zoom: number; onArrange: () => void; onAdd: (x: number, y: number) => void }) {
+  const rf = useReactFlow();
+  const btn = "grid size-8 place-items-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-fg [&_svg]:size-4";
+  return (
+    <div className="absolute bottom-4 left-4 z-10 flex items-center gap-0.5 rounded-xl border border-line bg-panel/95 p-1 shadow-pop backdrop-blur">
+      <button
+        className="mr-1 flex h-8 items-center gap-1.5 rounded-lg bg-accent px-2.5 text-[12.5px] font-medium text-white hover:brightness-110 [&_svg]:size-4"
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          onAdd(r.left, r.top - 410);
+        }}
+        title="Add component (Tab)"
+      >
+        <Plus /> Add
+      </button>
+      <button className={btn} onClick={() => rf.zoomOut({ duration: 200 })} aria-label="Zoom out" title="Zoom out">
+        <ZoomOut />
+      </button>
+      <button onClick={() => rf.zoomTo(1, { duration: 200 })} className="h-8 w-11 rounded-lg text-center font-mono text-[11.5px] text-muted hover:bg-hover hover:text-fg" title="Reset to 100%">
+        {Math.round(zoom * 100)}%
+      </button>
+      <button className={btn} onClick={() => rf.zoomIn({ duration: 200 })} aria-label="Zoom in" title="Zoom in">
+        <ZoomIn />
+      </button>
+      <span className="mx-0.5 h-5 w-px bg-line" />
+      <button className={btn} onClick={() => rf.fitView({ padding: 0.2, duration: 300, maxZoom: 1 })} aria-label="Fit canvas" title="Fit canvas (F)">
+        <Maximize />
+      </button>
+      <button className={btn} onClick={onArrange} aria-label="Auto-arrange" title="Auto-arrange">
+        <Workflow />
+      </button>
     </div>
   );
 }

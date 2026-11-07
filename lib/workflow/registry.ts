@@ -194,6 +194,7 @@ export const COMPONENTS: ComponentDef[] = [
     slots: [
       { id: "model", kind: "model", label: "Synthesizer", required: true },
       { id: "agents", kind: "agent", label: "Agents", multiple: true, required: true },
+      { id: "memory", kind: "memory", label: "Memory", multiple: true },
     ],
     fields: [
       { key: "name", label: "System name", type: "text", required: true },
