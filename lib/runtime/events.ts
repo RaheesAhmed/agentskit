@@ -4,9 +4,13 @@ import { PREBUILT_TOOLS, PROVIDERS } from "../workflow/catalog";
 import type { Workflow } from "../workflow/types";
 
 export interface RunMessage {
-  role: "user" | "assistant" | "system";
+  role: "user" | "assistant" | "system" | "tool";
   content: string;
   name?: string;
+  /** Tool calls requested by an assistant message */
+  tool_calls?: { id: string; name: string; args: Record<string, unknown> }[];
+  /** For role "tool": which call this answers */
+  tool_call_id?: string;
 }
 
 export interface ResumeState {
@@ -14,6 +18,8 @@ export interface ResumeState {
   decision: "approved" | "rejected";
   messages: RunMessage[];
   iterations: Record<string, number>;
+  /** Workflow variables at the moment of pausing */
+  vars?: Record<string, unknown>;
   /** Nodes still waiting to run besides the approval node */
   frontier: string[];
 }
@@ -42,7 +48,7 @@ export type RunEvent =
   | { type: "log"; level: "info" | "warn" | "error"; message: string; nodeId?: string }
   | { type: "interrupt"; nodeId: string; question: string; content: string; resume: Omit<ResumeState, "decision"> }
   | { type: "missing_credentials"; missing: { name: string; reason: string }[] }
-  | { type: "done"; output: string; messages: RunMessage[]; durationMs: number }
+  | { type: "done"; output: string; messages: RunMessage[]; durationMs: number; vars?: Record<string, unknown> }
   | { type: "fatal"; message: string };
 
 /** Help links for credentials the test runner can ask for. */

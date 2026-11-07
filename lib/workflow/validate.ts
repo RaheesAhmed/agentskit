@@ -1,6 +1,7 @@
 import { WorkflowGraph, cfg } from "./graph";
 import { getComponent } from "./registry";
 import { prebuiltTool, providerInfo } from "./catalog";
+import { workflowVariables } from "./state";
 import type { Workflow } from "./types";
 import { toIdent } from "../utils";
 
@@ -124,6 +125,22 @@ export function validateWorkflow(wf: Workflow): ValidationResult {
         }
       }
     }
+    if (node.type === "graph.llm") {
+      const tools = g.slot(node.id, "tools").length + g.slot(node.id, "mcp").length;
+      if (node.data.config.routeOnTools && !tools) add("warning", `${label} routes on tool calls but has no tools connected.`, node.id, "Connect tools, or turn off “Route on tool calls”.");
+      if (tools && !node.data.config.routeOnTools) add("info", `${label} has tools but won't run them. Turn on “Route on tool calls” and add an Execute Tools step.`, node.id);
+      if (cfg(node, "output") === "extract" && !((node.data.config.extract as unknown[]) ?? []).length) add("error", `${label}: add at least one field to extract.`, node.id);
+      if (cfg(node, "output") === "variable" && !toIdent(cfg<string>(node, "outputVar", ""), "")) add("error", `${label}: name the variable to save the reply to.`, node.id);
+      if (cfg(node, "send") !== "conversation" && !cfg<string>(node, "prompt", "").trim()) add("error", `${label}: write the prompt to send.`, node.id);
+    }
+    if (node.type === "graph.tools" && reachable.has(node.id) && !g.prev(node.id).some((p) => p.type === "graph.llm")) {
+      add("warning", `${label} runs tool calls from the previous LLM Call — connect an LLM Call’s “Tool calls” output to it.`, node.id);
+    }
+    if (node.type === "graph.set" && !((node.data.config.assignments as { key: string }[]) ?? []).some((a) => a.key)) add("warning", `${label} doesn't set anything yet.`, node.id);
+    if (["logic.condition", "logic.ifElse", "logic.loop"].includes(node.type)) {
+      const subject = toIdent(cfg<string>(node, "subject", ""), "");
+      if (subject && !workflowVariables(wf).some((v) => v.name === subject)) add("error", `${label} checks “${subject}”, which isn't a variable in this workflow.`, node.id, "Declare it in the Variables panel or pick another value.");
+    }
     if (node.type === "tool.custom" && cfg(node, "mode") === "code") {
       add("info", `${label} uses custom code. It runs in exported code but not in the in-app test runner.`, node.id);
     }
@@ -161,7 +178,8 @@ export function validateWorkflow(wf: Workflow): ValidationResult {
   // Cycles without a loop node can run forever.
   if (hasCycleWithoutLoop(g)) add("warning", "The flow contains a cycle without a Loop node. LangGraph's recursion limit will stop it.");
 
-  if (g.agents().length === 0 && wf.nodes.length > 0) add("warning", "There are no agents in this workflow yet.", undefined, "Drag an AI Agent from the library.");
+  if (g.agents().length === 0 && !wf.nodes.some((n) => n.type === "graph.llm") && wf.nodes.length > 0)
+    add("warning", "Nothing in this workflow talks to a model yet.", undefined, "Add an AI Agent, or an LLM Call from the LangGraph blocks.");
 
   const order: Record<Severity, number> = { error: 0, warning: 1, info: 2 };
   issues.sort((a, b) => order[a.severity] - order[b.severity]);
@@ -179,7 +197,8 @@ function hasCycleWithoutLoop(g: WorkflowGraph) {
     for (const nx of g.next(id)) {
       if (state.get(nx.id) === 1) {
         const cycle = path.slice(path.indexOf(nx.id));
-        if (!cycle.some((c) => g.node(c)?.type === "logic.loop")) found = true;
+        // Loops and LLM ⇄ tools cycles have a built-in way out.
+        if (!cycle.some((c) => g.node(c)?.type === "logic.loop" || (g.node(c)?.type === "graph.llm" && !!g.node(c)?.data.config.routeOnTools))) found = true;
       } else if (!state.get(nx.id)) visit(nx.id, [...path, nx.id]);
     }
     state.set(id, 2);

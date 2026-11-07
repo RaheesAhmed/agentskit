@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Plus, Trash2, Upload, FileText, Loader2, Paperclip } from "lucide-react";
-import type { ConfigField, KeyValue, ParamDef, RouteDef, RuleDef, UploadRef } from "@/lib/workflow/types";
+import type { ConfigField, KeyValue, ParamDef, RouteDef, RuleDef, StateVar, UploadRef } from "@/lib/workflow/types";
 import { ACCEPT, extractText, formatBytes, saveUpload } from "@/lib/store/files";
 import { toast } from "../ui/toast";
 import { cn } from "@/lib/utils";
@@ -18,6 +18,8 @@ type Props = {
   /** Update several fields at once (e.g. importing a SKILL.md) */
   onPatch?: (patch: Record<string, unknown>) => void;
   id: string;
+  /** Workflow variables, for "variable" fields */
+  variables?: StateVar[];
 };
 
 /** Parses a SKILL.md (YAML frontmatter + body). */
@@ -59,7 +61,7 @@ function LoadFileButton({ onText, accept = ".md,.txt,.markdown,.js,.ts,.json,.ya
   );
 }
 
-export function FieldEditor({ field, value, onChange, onPatch, id }: Props) {
+export function FieldEditor({ field, value, onChange, onPatch, id, variables = [] }: Props) {
   const label = (
     <Label htmlFor={id}>
       {field.label}
@@ -126,6 +128,25 @@ export function FieldEditor({ field, value, onChange, onPatch, id }: Props) {
           {help}
         </div>
       );
+    case "variable": {
+      const v = String(value ?? "");
+      const missing = v && !variables.some((x) => x.name === v);
+      return (
+        <div>
+          {label}
+          <Select id={id} value={v} onChange={(e) => onChange(e.target.value)}>
+            <option value="">The latest message</option>
+            {variables.map((x) => (
+              <option key={x.name} value={x.name}>
+                Variable: {x.name}
+              </option>
+            ))}
+            {missing && <option value={v}>Variable: {v} (missing)</option>}
+          </Select>
+          {help}
+        </div>
+      );
+    }
     case "files":
       return (
         <div>

@@ -8,6 +8,7 @@ No sign-up — projects and history are stored locally in your browser.
 
 - **Visual builder** (`/builder/:id`) — drag-and-drop canvas with typed connection points, undo/redo, copy/paste, multi-select, auto-arrange, mini-map, zoom/fit, autosave and keyboard shortcuts.
 - **88 components**: agents (createAgent, ReAct, tool-calling, supervisor, multi-agent, sub-agent, DeepAgent), **17 chat model providers** (every `initChatModel` provider plus any OpenAI-compatible endpoint), **29 prebuilt LangChain tools** (Tavily, Exa, Perplexity, Brave, DuckDuckGo, SerpAPI, Wikipedia, Wolfram Alpha, Google Places, DALL·E, and OpenAI/Claude/Gemini built-in tools), memory, MCP, RAG with document uploads, logic and skills/plugins.
+- **Three ways to build** — ready-made agents (LangChain `createAgent`), **custom LangGraph agents** from building blocks (LLM Call with tool routing, Execute Tools / `ToolNode`, Run Tool, Set Variables, Custom Code, routers and loops over typed workflow variables), and long-running **Deep Agents** with sub-agents and skills.
 - **Connections that just work** — drop a connection anywhere on a node and it snaps to the matching handle; valid targets light up while you drag.
 - **Document uploads** — PDF, Markdown, text, CSV, JSON and HTML are parsed in the browser, stored in IndexedDB, used by test runs and bundled into the export.
 - **Validation** — missing models, dangling branches, duplicate names, approvals without a checkpointer, unreachable nodes.

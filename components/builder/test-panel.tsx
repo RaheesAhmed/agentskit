@@ -90,7 +90,8 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
   const applyRunEvent = useBuilder((s) => s.applyRunEvent);
   const applyRunEvents = useBuilder((s) => s.applyRunEvents);
   const resetRun = useBuilder((s) => s.resetRun);
-  const workflow = useMemo(() => toWorkflow(nodes, edges), [nodes, edges]);
+  const stateVars = useBuilder((s) => s.stateVars);
+  const workflow = useMemo(() => toWorkflow(nodes, edges, stateVars), [nodes, edges, stateVars]);
   const reqs = useMemo(() => runRequirements(workflow), [workflow]);
   const sample = String(nodes.find((n) => n.data.kind === "logic.input")?.data.config.sample ?? "");
   const [input, setInput] = useState(sample);
@@ -422,6 +423,21 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
                   <span className="font-mono text-[11px] font-normal text-faint">{(done.durationMs / 1000).toFixed(2)}s</span>
                 </div>
                 <div className="mt-2 text-[13px] leading-relaxed whitespace-pre-wrap">{done.output || <span className="text-muted">(no text output)</span>}</div>
+                {done.vars && (
+                  <div className="mt-3 border-t border-ok/20 pt-2.5">
+                    <div className="text-[11px] font-semibold tracking-wide text-muted uppercase">Variables</div>
+                    <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[12px]">
+                      {Object.entries(done.vars).map(([k, v]) => (
+                        <div key={k} className="contents">
+                          <dt className="font-mono text-muted">{k}</dt>
+                          <dd className="min-w-0 truncate font-mono" title={typeof v === "string" ? v : JSON.stringify(v)}>
+                            {typeof v === "string" ? v || "—" : JSON.stringify(v)}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </div>
+                )}
               </div>
             )}
           </div>

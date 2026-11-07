@@ -47,6 +47,10 @@ export function runRequirements(wf: Workflow): RunRequirements {
       continue;
     }
     if (n.type === "rag.embeddings" || n.type === "rag.pipeline") need("OPENAI_API_KEY", `${n.data.label} (embeddings)`);
+    if (n.type === "graph.code") {
+      unsupported.push({ nodeId: n.id, label: n.data.label, reason: "Custom Code steps never run on AgentsKit servers. Export the project to run this workflow.", blocking: true });
+      continue;
+    }
     if (n.type === "tool.custom" && cfg(n, "mode") === "code") {
       unsupported.push({ nodeId: n.id, label: n.data.label, reason: "Custom code isn't executed on AgentsKit servers. The tool is left out of the test run.", blocking: false });
       continue;

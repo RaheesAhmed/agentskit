@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Bot, Cpu, Database, Wrench, Server, Library, GitBranch, Puzzle, Search, X, ChevronsLeft, type LucideIcon } from "lucide-react";
+import { Bot, Workflow as WorkflowIcon, Cpu, Database, Wrench, Server, Library, GitBranch, Puzzle, Search, X, ChevronsLeft, type LucideIcon } from "lucide-react";
 import { CATEGORIES, COMPONENTS } from "@/lib/workflow/registry";
 import type { CategoryId, ComponentDef } from "@/lib/workflow/types";
 import { NodeIcon } from "../ui/node-icon";
@@ -11,6 +11,7 @@ export const DND_TYPE = "application/x-agentskit-component";
 
 const CATEGORY_ICONS: Record<CategoryId, LucideIcon> = {
   agents: Bot,
+  graph: WorkflowIcon,
   models: Cpu,
   memory: Database,
   tools: Wrench,

@@ -24,6 +24,7 @@
   --shadow-lg: 0 2px 4px rgb(0 0 0 / 0.04), 0 12px 40px rgb(0 0 0 / 0.1);
 
   --cat-agents: #7c5cf5;
+  --cat-graph: #4f63e6;
   --cat-models: #0b8fd6;
   --cat-memory: #d98a06;
   --cat-tools: #0f9f6e;
@@ -56,6 +57,7 @@
   --shadow-lg: 0 8px 40px rgb(0 0 0 / 0.5);
 
   --cat-agents: #9b82ff;
+  --cat-graph: #7f8eff;
   --cat-models: #38b2f5;
   --cat-memory: #f5a524;
   --cat-tools: #2bc88f;
