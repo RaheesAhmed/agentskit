@@ -120,6 +120,8 @@ export function assertPublicUrl(raw: string) {
     throw new Error(`Invalid URL: ${raw}`);
   }
   if (!["http:", "https:"].includes(u.protocol)) throw new Error("Only http(s) URLs are allowed.");
+  // Self-hosters can opt in to local endpoints (Ollama, LM Studio, vLLM…).
+  if (process.env.AGENTSKIT_ALLOW_LOCAL_URLS === "1") return;
   const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
   const privateHost =
     host === "localhost" ||

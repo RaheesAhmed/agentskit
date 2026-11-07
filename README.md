@@ -11,7 +11,7 @@ No sign-up — projects and history are stored locally in your browser.
 - **Connections that just work** — drop a connection anywhere on a node and it snaps to the matching handle; valid targets light up while you drag.
 - **Document uploads** — PDF, Markdown, text, CSV, JSON and HTML are parsed in the browser, stored in IndexedDB, used by test runs and bundled into the export.
 - **Validation** — missing models, dangling branches, duplicate names, approvals without a checkpointer, unreachable nodes.
-- **Real test runs** — the `/api/run` route executes the workflow with LangChain on the server and streams node-by-node events, tool calls and errors. Components that can't run on a shared server (local files, databases, custom code, stdio MCP) are reported as skipped, never faked.
+- **Real test runs with live streaming** — the `/api/run` route executes the workflow with LangChain on the server and streams LLM tokens, tool calls and results, and node-by-node progress as they happen. Components that can't run on a shared server (local files, databases, custom code, stdio MCP) are reported as skipped, never faked.
 - **Code export** — a strict **TypeScript** project (or plain JavaScript) split into models, tools, MCP, knowledge, memory, agents and a LangGraph graph, with `package.json`, `tsconfig.json`, `.env.example` and README, downloadable as a zip.
 - **Templates, history and settings** — 8 editable templates, a local activity timeline, theme/editor preferences, and JSON backup/restore.
 
@@ -37,3 +37,7 @@ Open http://localhost:3000.
 | `app/` | Routes: `/`, `/dashboard`, `/agents`, `/templates`, `/history`, `/settings`, `/builder/[id]`, `/api/run` |
 
 API keys entered for test runs stay in memory (or session storage if you opt in) and are never saved to projects or exported code.
+
+### Self-hosting
+
+Test runs block private and local network addresses. If you run AgentsKit yourself and want to test against local models (Ollama, LM Studio, vLLM) via the Custom provider, set `AGENTSKIT_ALLOW_LOCAL_URLS=1`.

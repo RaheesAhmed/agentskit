@@ -35,7 +35,10 @@ export type RunEvent =
   | { type: "node_end"; nodeId: string; output?: string; durationMs: number; detail?: string }
   | { type: "node_skip"; nodeId: string; reason: string }
   | { type: "node_error"; nodeId: string; message: string }
-  | { type: "tool_call"; nodeId: string; name: string; args: string; result?: string }
+  /** An LLM token, streamed as it is generated. `source` names a sub-agent. */
+  | { type: "token"; nodeId: string; text: string; source?: string }
+  | { type: "tool_start"; nodeId: string; callId: string; name: string; args: string; source?: string }
+  | { type: "tool_end"; nodeId: string; callId: string; name: string; output: string; error: boolean; source?: string }
   | { type: "log"; level: "info" | "warn" | "error"; message: string; nodeId?: string }
   | { type: "interrupt"; nodeId: string; question: string; content: string; resume: Omit<ResumeState, "decision"> }
   | { type: "missing_credentials"; missing: { name: string; reason: string }[] }

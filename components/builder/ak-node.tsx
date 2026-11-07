@@ -160,14 +160,22 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
       )}
       {text && <p className="mx-3 mb-2.5 line-clamp-2 text-[11.5px] leading-snug text-muted">{text}</p>}
 
-      {run && (run.output || run.error || run.detail) && (
+      {run && (run.output || run.error || run.detail || run.live || run.tools?.length) && (
         <div
           className={cn(
             "mx-3 mb-2.5 line-clamp-3 rounded-md px-2 py-1.5 font-mono text-[10.5px] leading-snug",
             run.status === "error" ? "bg-err/10 text-err" : "bg-subtle text-muted",
           )}
         >
-          {run.error ?? run.detail ?? run.output}
+          {run.error ??
+            (run.status === "running"
+              ? (() => {
+                  const active = run.tools?.find((t) => t.status === "running");
+                  if (active) return `⚙ ${active.source ? `${active.source} → ` : ""}${active.name}…`;
+                  return run.live ? `…${run.live.slice(-140)}` : run.detail;
+                })()
+              : (run.detail ?? run.output))}
+          {!!run.tools?.length && run.status !== "running" && <span className="ml-1 text-faint">· {run.tools.length} tool call{run.tools.length === 1 ? "" : "s"}</span>}
           {run.durationMs !== undefined && run.status === "success" && <span className="ml-1 text-faint">· {(run.durationMs / 1000).toFixed(1)}s</span>}
         </div>
       )}
