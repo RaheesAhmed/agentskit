@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Maximize2, Minimize2, Play, Square, KeyRound, Check, X, Loader2, AlertCircle, MinusCircle, Pause, Wrench, ExternalLink, RotateCcw, MessageSquare, Info, ChevronDown } from "lucide-react";
 import { useBuilder, toWorkflow, type ToolActivity } from "@/lib/builder/store";
 import { runRequirements } from "@/lib/runtime/requirements";
@@ -13,6 +13,8 @@ import { Button } from "../ui/button";
 import { Input, Textarea, Badge } from "../ui/field";
 import { IssueList } from "./inspector";
 import { cn } from "@/lib/utils";
+import { voiceConfig } from "@/lib/workflow/voice";
+import { MicButton, SpeakerButton, useSpeech, useVoiceInput } from "./voice";
 
 type Tab = "test" | "logs" | "problems";
 
@@ -112,7 +114,22 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  const run = async (resume?: ResumeState) => {
+  const voice = useMemo(() => voiceConfig(workflow), [workflow]);
+  const [voiceError, setVoiceError] = useState("");
+  const speech = useSpeech(voice);
+  const runRef = useRef<(resume?: ResumeState, text?: string) => void>(() => {});
+  const mic = useVoiceInput(
+    voice,
+    useCallback((text: string) => {
+      setInput(text);
+      runRef.current(undefined, text);
+    }, []),
+    useCallback((message: string) => setVoiceError(message), []),
+  );
+
+  const run = async (resume?: ResumeState, text = input) => {
+    setVoiceError("");
+    speech.stop();
     const v = validateWorkflow(workflow);
     if (!v.ok && !resume) {
       resetRun();
@@ -125,13 +142,14 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
     abortRef.current = ctrl;
     let outcome: "success" | "error" | "info" = "info";
     let detail = "Test run stopped";
+    let answer = "";
     try {
       const stored = await getUploads(uploadIdsIn(workflow.nodes));
       const documents = Object.fromEntries(Object.entries(stored).map(([id, f]) => [id, { name: f.name, text: f.text }]));
       const res = await fetch("/api/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workflow, input, history: reqs.hasMemory ? history : [], credentials: secretStore.all(), documents, resume }),
+        body: JSON.stringify({ workflow, input: text, history: reqs.hasMemory ? history : [], credentials: secretStore.all(), documents, resume }),
         signal: ctrl.signal,
       });
       if (!res.ok || !res.body) throw new Error((await res.text()) || `Request failed (${res.status})`);
@@ -165,6 +183,7 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
           if (ev.type === "done") {
             outcome = "success";
             detail = `Test run completed in ${(ev.durationMs / 1000).toFixed(1)}s`;
+            answer = ev.output;
             if (reqs.hasMemory) setHistory(ev.messages);
           } else if (ev.type === "fatal") {
             outcome = "error";
@@ -179,6 +198,8 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
       }
       if (frame) cancelAnimationFrame(frame);
       flush();
+      // Voice conversations answer out loud.
+      if (voice && answer) void speech.speak(answer).then((err) => err && setVoiceError(err));
     } catch (err) {
       if ((err as Error).name === "AbortError") {
         applyRunEvent({ type: "fatal", message: "Run cancelled." });
@@ -193,6 +214,8 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
       logActivity({ type: "agent.tested", projectId, projectName, detail, status: outcome });
     }
   };
+
+  runRef.current = run;
 
   const saveKeys = () => {
     for (const [k, v] of Object.entries(drafts)) if (v.trim()) secretStore.set(k, v.trim(), remember);
@@ -233,12 +256,21 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
               <Square /> Stop
             </Button>
           ) : (
-            <Button variant="primary" onClick={() => run()} disabled={!input.trim() || missing.length > 0}>
-              <Play /> Run
-            </Button>
+            <>
+              <Button variant="primary" onClick={() => run()} disabled={!input.trim() || missing.length > 0 || mic.state !== "idle"}>
+                <Play /> Run
+              </Button>
+              {voice && <MicButton state={mic.state} level={mic.level} onStart={mic.start} onStop={mic.stop} disabled={missing.length > 0} />}
+            </>
           )}
-          <span className="text-[11.5px] text-faint">⌘/Ctrl + Enter</span>
+          {!voice && <span className="text-[11.5px] text-faint">⌘/Ctrl + Enter</span>}
         </div>
+        {voice && !voiceError && mic.state === "idle" && <p className="mt-2 text-[11.5px] text-faint">Voice is on: press Speak, talk, then Stop &amp; send. The answer is read aloud.</p>}
+        {voiceError && (
+          <p className="mt-2 flex items-start gap-1.5 text-[11.5px] text-err">
+            <AlertCircle className="mt-px size-3.5 shrink-0" /> {voiceError}
+          </p>
+        )}
         {reqs.hasMemory && <p className="mt-2 flex items-center gap-1.5 text-[11.5px] text-muted"><MessageSquare className="size-3.5" /> Memory is attached — follow-up runs continue the conversation.</p>}
 
         {reqs.credentials.length > 0 && (
@@ -420,7 +452,10 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
                   <span className="inline-flex items-center gap-1.5">
                     <Check className="size-4" /> Completed
                   </span>
-                  <span className="font-mono text-[11px] font-normal text-faint">{(done.durationMs / 1000).toFixed(2)}s</span>
+                  <span className="flex items-center gap-2">
+                    {voice && done.output && <SpeakerButton status={speech.status} onPlay={() => void speech.speak(done.output).then((err) => err && setVoiceError(err))} onStop={speech.stop} />}
+                    <span className="font-mono text-[11px] font-normal text-faint">{(done.durationMs / 1000).toFixed(2)}s</span>
+                  </span>
                 </div>
                 <div className="mt-2 text-[13px] leading-relaxed whitespace-pre-wrap">{done.output || <span className="text-muted">(no text output)</span>}</div>
                 {done.vars && (

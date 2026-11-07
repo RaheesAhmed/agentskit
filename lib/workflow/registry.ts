@@ -1,3 +1,4 @@
+import { STT_MODELS, TTS_MODELS, TTS_VOICES } from "./voice";
 import type { CategoryId, ComponentDef, ConfigField, PortDef } from "./types";
 import { PROVIDERS, PREBUILT_TOOLS, TOOL_GROUPS, providerInfo, type PrebuiltTool, type ProviderSpec } from "./catalog";
 
@@ -1095,8 +1096,16 @@ export const COMPONENTS: ComponentDef[] = [
     usage: "Every workflow needs exactly one Input.",
     icon: "LogIn",
     flowOut: OUT,
-    fields: [{ key: "sample", label: "Sample input", type: "textarea", help: "Pre-filled in the test panel and the exported CLI." }],
-    defaults: { sample: "Hello! What can you do?" },
+    fields: [
+      { key: "sample", label: "Sample input", type: "textarea", help: "Pre-filled in the test panel and the exported CLI." },
+      { key: "voice", label: "Voice conversation", type: "toggle", help: "Talk to the agent and hear it answer: speech-to-text → your workflow → text-to-speech (OpenAI audio). Adds a mic to the test panel and a voice server to the export." },
+      { key: "sttModel", label: "Speech-to-text model", type: "select", options: STT_MODELS, showIf: { key: "voice", equals: [true] } },
+      { key: "language", label: "Spoken language", type: "text", placeholder: "Auto-detect (or e.g. en, es, de)", showIf: { key: "voice", equals: [true] }, advanced: true },
+      { key: "ttsModel", label: "Text-to-speech model", type: "select", options: TTS_MODELS, showIf: { key: "voice", equals: [true] } },
+      { key: "ttsVoice", label: "Voice", type: "select", options: TTS_VOICES, showIf: { key: "voice", equals: [true] } },
+      { key: "ttsInstructions", label: "Speaking style", type: "textarea", placeholder: "Warm, upbeat and concise. Speak clearly.", help: "Tone, accent, pace. Used by GPT-4o mini TTS.", showIf: { key: "voice", equals: [true] } },
+    ],
+    defaults: { sample: "Hello! What can you do?", voice: false, sttModel: "gpt-4o-mini-transcribe", ttsModel: "gpt-4o-mini-tts", ttsVoice: "coral", ttsInstructions: "", language: "" },
     availability: "ready",
   },
   {
