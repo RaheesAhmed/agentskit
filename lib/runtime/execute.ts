@@ -20,7 +20,9 @@ import { prebuiltTool, providerInfo } from "../workflow/catalog";
 import { assertPublicUrl, buildModel, evalExpr, loadSources } from "./build";
 import type { KeyValue, ParamDef, RouteDef, RuleDef, WorkflowNode } from "../workflow/types";
 import { validateWorkflow } from "../workflow/validate";
-import { toIdent } from "../utils";
+import { toIdent, uid } from "../utils";
+import { coerce, defaultFor, renderTemplate, workflowVariables } from "../workflow/state";
+import type { AIMessageChunk } from "@langchain/core/messages";
 import type { RunEvent, RunMessage, RunRequest } from "./events";
 import { runRequirements } from "./requirements";
 
@@ -74,6 +76,10 @@ class RunContext {
   private mcpTools?: StructuredTool[];
   messages: RunMessage[] = [];
   iterations: Record<string, number> = {};
+  /** Workflow state variables */
+  vars: Record<string, unknown> = {};
+  /** Conversation each sub-agent with memory has had during this run */
+  private subHistory = new Map<string, RunMessage[]>();
 
   constructor(
     private g: WorkflowGraph,
@@ -93,10 +99,12 @@ class RunContext {
     const started = Date.now();
     const input = this.g.inputs()[0];
     let frontier: string[];
+    this.vars = Object.fromEntries(workflowVariables(this.g.wf).map((v) => [v.name, defaultFor(v.type)]));
     if (this.req.resume) {
       const r = this.req.resume;
       this.messages = r.messages;
       this.iterations = r.iterations;
+      this.vars = { ...this.vars, ...(r.vars ?? {}) };
       const node = this.g.node(r.nodeId);
       if (!node) throw new Error("The paused step no longer exists in this workflow.");
       this.emit({ type: "node_start", nodeId: node.id, label: node.data.label, at: Date.now() });
@@ -119,8 +127,11 @@ class RunContext {
       const snapshot = [...this.messages];
       const results = await Promise.all(batch.map((id) => this.step(id, snapshot)));
 
-      // Apply message updates in node order (deterministic like LangGraph supersteps).
-      for (const r of results) if (r.messages) this.messages.push(...r.messages);
+      // Apply updates in node order (deterministic like LangGraph supersteps).
+      for (const r of results) {
+        if (r.messages) this.messages.push(...r.messages);
+        if (r.vars) Object.assign(this.vars, r.vars);
+      }
 
       const interrupted = results.find((r) => r.interrupt);
       for (const r of results) {
@@ -143,14 +154,14 @@ class RunContext {
           nodeId: interrupted.nodeId,
           question: interrupted.interrupt.question,
           content: interrupted.interrupt.content,
-          resume: { nodeId: interrupted.nodeId, messages: this.messages, iterations: this.iterations, frontier },
+          resume: { nodeId: interrupted.nodeId, messages: this.messages, iterations: this.iterations, vars: this.vars, frontier },
         });
         return;
       }
     }
 
-    const last = [...this.messages].reverse().find((m) => m.role === "assistant");
-    this.emit({ type: "done", output: last?.content ?? "", messages: this.messages, durationMs: Date.now() - started });
+    const last = [...this.messages].reverse().find((m) => m.role === "assistant" && m.content);
+    this.emit({ type: "done", output: last?.content ?? "", messages: this.messages, durationMs: Date.now() - started, vars: Object.keys(this.vars).length ? this.vars : undefined });
   }
 
   /** Nodes that wait for every parallel branch before running (mirrors the exporter). */
@@ -183,11 +194,21 @@ class RunContext {
   private async step(
     id: string,
     snapshot: RunMessage[],
-  ): Promise<{ nodeId: string; next: string[]; messages?: RunMessage[]; interrupt?: { question: string; content: string } }> {
+  ): Promise<{ nodeId: string; next: string[]; messages?: RunMessage[]; vars?: Record<string, unknown>; interrupt?: { question: string; content: string } }> {
     const node = this.g.node(id)!;
     const t0 = Date.now();
     this.emit({ type: "node_start", nodeId: id, label: node.data.label, at: t0 });
     const lastText = snapshot.at(-1)?.content ?? "";
+    const render = (template: string) => renderTemplate(template, { input: this.req.input ?? "", last: lastText, vars: this.vars });
+    /** What a condition checks: a variable, or the latest message. */
+    const subject = () => {
+      const name = toIdent(cfg<string>(node, "subject", ""), "");
+      if (name && name in this.vars) {
+        const v = this.vars[name];
+        return typeof v === "string" ? v : JSON.stringify(v ?? "");
+      }
+      return lastText;
+    };
     const done = (output?: string, detail?: string) => this.emit({ type: "node_end", nodeId: id, output, durationMs: Date.now() - t0, detail });
     const follow = (handle?: string) => this.g.next(id, handle).map((n) => n.id);
 
@@ -204,13 +225,14 @@ class RunContext {
           return { nodeId: id, next: follow() };
         case "logic.condition": {
           const rules = cfg<RuleDef[]>(node, "rules", []);
-          const hit = rules.find((r) => matches(lastText, r.operator, r.value));
+          const text = subject();
+          const hit = rules.find((r) => matches(text, r.operator, r.value));
           const route = hit ? hit.id : "else";
           done(undefined, `Route → ${hit ? hit.label : "Else"}`);
           return { nodeId: id, next: follow(route) };
         }
         case "logic.ifElse": {
-          const ok = matches(lastText, cfg(node, "operator", "contains"), cfg(node, "value", ""));
+          const ok = matches(subject(), cfg(node, "operator", "contains"), cfg(node, "value", ""));
           done(undefined, `Condition was ${ok ? "true" : "false"}`);
           return { nodeId: id, next: follow(ok ? "true" : "false") };
         }
@@ -218,7 +240,7 @@ class RunContext {
           const count = (this.iterations[id] ?? 0) + 1;
           this.iterations[id] = count;
           const max = Number(cfg(node, "maxIterations", 3));
-          const stop = count >= max || matches(lastText, cfg(node, "operator", "contains"), cfg(node, "value", ""));
+          const stop = count >= max || matches(subject(), cfg(node, "operator", "contains"), cfg(node, "value", ""));
           done(undefined, `Iteration ${count}/${max} → ${stop ? "Done" : "Continue"}`);
           return { nodeId: id, next: follow(stop ? "done" : "continue") };
         }
@@ -240,6 +262,95 @@ class RunContext {
         case "logic.approval": {
           done(undefined, "Waiting for a reviewer");
           return { nodeId: id, next: [], interrupt: { question: cfg(node, "question", "Approve?"), content: lastText } };
+        }
+        case "graph.llm": {
+          const model = await this.modelFor(node);
+          const send = cfg(node, "send", "conversation");
+          const output = cfg(node, "output", "messages");
+          const route = !!node.data.config.routeOnTools;
+          const msgs: RunMessage[] = [];
+          if (cfg<string>(node, "instructions", "").trim()) msgs.push({ role: "system", content: render(cfg(node, "instructions", "")) });
+          if (send !== "prompt") msgs.push(...snapshot);
+          if (send !== "conversation") msgs.push({ role: "user", content: render(cfg(node, "prompt", "")) });
+
+          if (output === "extract") {
+            const fields = (cfg<ParamDef[]>(node, "extract", []) ?? []).filter((f) => f.name);
+            const result = (await model.withStructuredOutput(zodFor(fields)).invoke(asLc(msgs), { signal: this.signal })) as Record<string, unknown>;
+            done(JSON.stringify(result, null, 1), `Extracted ${Object.keys(result).length} field(s)`);
+            return { nodeId: id, next: follow(), vars: result };
+          }
+
+          const tools = await this.toolsFor(node);
+          const bound = tools.length && model.bindTools ? model.bindTools(tools) : model;
+          let full: AIMessageChunk | undefined;
+          for await (const chunk of await bound.stream(asLc(msgs), { signal: this.signal })) {
+            full = full ? full.concat(chunk as AIMessageChunk) : (chunk as AIMessageChunk);
+            const t = chunk.text;
+            if (t) this.emit({ type: "token", nodeId: id, text: t });
+          }
+          const text = full?.text ?? "";
+          const calls = (full?.tool_calls ?? []).map((c) => ({ id: c.id ?? uid("call"), name: c.name, args: (c.args ?? {}) as Record<string, unknown> }));
+          const reply: RunMessage = { role: "assistant", content: text, ...(calls.length ? { tool_calls: calls } : {}) };
+          const outVar = toIdent(cfg<string>(node, "outputVar", ""), "");
+          done(text || (calls.length ? `Requested ${calls.map((c) => c.name).join(", ")}` : ""), calls.length ? `${calls.length} tool call${calls.length === 1 ? "" : "s"} requested` : undefined);
+          return {
+            nodeId: id,
+            next: route ? follow(calls.length ? "tools" : "done") : follow(),
+            messages: output === "messages" || route ? [reply] : undefined,
+            vars: output === "variable" && outVar ? { [outVar]: text } : undefined,
+          };
+        }
+        case "graph.tools": {
+          const tools = (await this.toolsFor(node)).filter((t) => typeof (t as { invoke?: unknown }).invoke === "function");
+          const request = [...snapshot].reverse().find((m) => m.role === "assistant");
+          const calls = request?.tool_calls ?? [];
+          const results = await Promise.all(
+            calls.map(async (call) => {
+              this.emit({ type: "tool_start", nodeId: id, callId: call.id, name: call.name, args: JSON.stringify(call.args).slice(0, 500) });
+              const t = tools.find((x) => x.name === call.name);
+              let content: string;
+              let error = false;
+              try {
+                if (!t) throw new Error(`Tool “${call.name}” isn't connected to ${node.data.label}.`);
+                const out = await t.invoke(call.args);
+                content = typeof out === "string" ? out : JSON.stringify(out);
+              } catch (err) {
+                content = `Error: ${errorMessage(err)}`;
+                error = true;
+              }
+              this.emit({ type: "tool_end", nodeId: id, callId: call.id, name: call.name, output: content.slice(0, 2000), error });
+              return { role: "tool", content, tool_call_id: call.id, name: call.name } as RunMessage;
+            }),
+          );
+          done(undefined, calls.length ? `Ran ${calls.length} tool call${calls.length === 1 ? "" : "s"}` : "No tool calls to run");
+          return { nodeId: id, next: follow(), messages: results };
+        }
+        case "graph.runTool": {
+          const t = this.g.slot(id, "tools")[0];
+          if (!t) throw new Error("Connect a tool to Run Tool.");
+          const built = (await this.buildTool(t, node))?.[0];
+          if (!built) throw new Error(`${t.data.label} isn't available in test runs.`);
+          const args = Object.fromEntries(
+            (cfg<{ key: string; value: string }[]>(node, "args", []) ?? []).filter((a) => a.key).map((a) => [toIdent(a.key), parseValue(render(a.value))]),
+          );
+          const callId = uid("call");
+          this.emit({ type: "tool_start", nodeId: id, callId, name: built.name, args: JSON.stringify(args).slice(0, 500) });
+          const out = await built.invoke(args as never);
+          const text = typeof out === "string" ? out : JSON.stringify(out);
+          this.emit({ type: "tool_end", nodeId: id, callId, name: built.name, output: text.slice(0, 2000), error: false });
+          const outVar = toIdent(cfg<string>(node, "outputVar", ""), "");
+          done(text.slice(0, 600));
+          return outVar ? { nodeId: id, next: follow(), vars: { [outVar]: text } } : { nodeId: id, next: follow(), messages: [{ role: "assistant", content: text }] };
+        }
+        case "graph.set": {
+          const types = new Map(workflowVariables(this.g.wf).map((v) => [v.name, v.type]));
+          const update: Record<string, unknown> = {};
+          for (const a of cfg<{ key: string; value: string }[]>(node, "assignments", []) ?? []) {
+            const name = toIdent(a.key, "");
+            if (name) update[name] = coerce(render(a.value), types.get(name) ?? "text");
+          }
+          done(Object.entries(update).map(([k, v]) => `${k} = ${typeof v === "string" ? v : JSON.stringify(v)}`).join("\n"));
+          return { nodeId: id, next: follow(), vars: update };
         }
         case "agent.multi": {
           const members = this.g.slot(id, "agents").filter((s) => s.type === "agent.sub");
@@ -579,8 +690,13 @@ class RunContext {
     return wrapped;
   }
 
-  async runAgent(node: WorkflowNode, messages: RunMessage[], reportTo: string): Promise<string> {
+  async runAgent(node: WorkflowNode, input: RunMessage[], reportTo: string): Promise<string> {
     const agent = await this.buildAgent(node);
+    // Sub-agents with memory see their earlier delegations from this run.
+    const remembers =
+      node.type === "agent.sub" && this.g.slot(node.id, "memory").some((m) => ["memory.conversation", "memory.checkpoint", "memory.persistent", "memory.shortTerm"].includes(m.type));
+    const prior = remembers ? (this.subHistory.get(node.id) ?? []) : [];
+    const messages = asLc([...prior, ...input]) as unknown as RunMessage[];
     const recursion = node.type === "agent.react" ? Number(cfg(node, "maxIterations", 12)) * 2 + 1 : 50;
     // Sub-agents stream into their parent's node, labelled with their name.
     const source = node.id === reportTo ? undefined : String(cfg(node, "name", node.data.label));
@@ -588,6 +704,9 @@ class RunContext {
       onToken: (text) => this.emit({ type: "token", nodeId: reportTo, text, source }),
       onToolStart: (c) => this.emit({ type: "tool_start", nodeId: reportTo, callId: c.id, name: c.name, args: c.args.slice(0, 500), source }),
       onToolEnd: (r) => this.emit({ type: "tool_end", nodeId: reportTo, callId: r.id, name: r.name, output: r.output, error: r.error, source }),
+    }).then((answer) => {
+      if (remembers) this.subHistory.set(node.id, [...prior, ...input.filter((m) => m.role === "user"), { role: "assistant", content: answer }]);
+      return answer;
     });
   }
 }
@@ -596,7 +715,21 @@ class RunContext {
 class StepError extends Error {}
 
 function asLc(msgs: RunMessage[]) {
-  return msgs.map((m) => ({ role: m.role, content: m.content })) as unknown as Parameters<ChatModel["invoke"]>[0];
+  return msgs.map((m) =>
+    m.role === "tool"
+      ? { role: "tool", content: m.content, tool_call_id: m.tool_call_id, name: m.name }
+      : m.tool_calls?.length
+        ? { role: "assistant", content: m.content, tool_calls: m.tool_calls }
+        : { role: m.role, content: m.content },
+  ) as unknown as Parameters<ChatModel["invoke"]>[0];
+}
+
+function parseValue(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
 }
 
 function zodFor(params: ParamDef[]) {
@@ -627,6 +760,14 @@ export function matches(text: string, operator: string, value: string) {
       } catch {
         return false;
       }
+    case "gte":
+      return Number(t) >= Number(v);
+    case "lte":
+      return Number(t) <= Number(v);
+    case "gt":
+      return Number(t) > Number(v);
+    case "lt":
+      return Number(t) < Number(v);
     case "lengthGt":
       return t.length > Number(v);
     default:

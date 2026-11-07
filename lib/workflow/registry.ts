@@ -2,7 +2,8 @@ import type { CategoryId, ComponentDef, ConfigField, PortDef } from "./types";
 import { PROVIDERS, PREBUILT_TOOLS, TOOL_GROUPS, providerInfo, type PrebuiltTool, type ProviderSpec } from "./catalog";
 
 export const CATEGORIES: { id: CategoryId; label: string; color: string; description: string }[] = [
-  { id: "agents", label: "Agents", color: "var(--cat-agents)", description: "Reasoning units that call models and tools" },
+  { id: "agents", label: "Agents", color: "var(--cat-agents)", description: "Ready-made agents that call models and tools" },
+  { id: "graph", label: "LangGraph", color: "var(--cat-graph)", description: "Build your own agent step by step: model calls, tools, variables, code" },
   { id: "models", label: "Models", color: "var(--cat-models)", description: "Chat model providers" },
   { id: "memory", label: "Memory", color: "var(--cat-memory)", description: "Conversation state and long-term storage" },
   { id: "tools", label: "Tools", color: "var(--cat-tools)", description: "Actions an agent can take" },
@@ -15,6 +16,10 @@ export const CATEGORIES: { id: CategoryId; label: string; color: string; descrip
 export { PROVIDERS, providerInfo } from "./catalog";
 
 const OUT: PortDef[] = [{ id: "out", kind: "flow" }];
+
+/** Which value a condition looks at: the latest message, or a state variable. */
+const SUBJECT_FIELD: ConfigField = { key: "subject", label: "Check", type: "variable", help: "The latest message, or one of your workflow variables." };
+
 
 const modelDef = (p: ProviderSpec): ComponentDef => {
   const extra: ConfigField[] = [];
@@ -229,6 +234,7 @@ export const COMPONENTS: ComponentDef[] = [
       { id: "model", kind: "model", label: "Model" },
       { id: "tools", kind: "tool", label: "Tools", multiple: true },
       { id: "mcp", kind: "mcp", label: "MCP", multiple: true },
+      { id: "memory", kind: "memory", label: "Memory", multiple: true },
       { id: "skills", kind: "skill", label: "Skills", multiple: true },
     ],
     fields: [
@@ -274,6 +280,129 @@ export const COMPONENTS: ComponentDef[] = [
     },
     availability: "ready",
     packages: ["deepagents", "langchain"],
+  },
+
+
+  // ───────────────────────── LangGraph building blocks
+  {
+    type: "graph.llm",
+    category: "graph",
+    group: "Steps",
+    label: "LLM Call",
+    description: "One call to a model. Send the conversation or your own prompt, then save the reply to the chat or to variables.",
+    usage: "The core of a custom agent. Turn on “Route on tool calls” and pair it with Execute Tools to build your own tool-using loop.",
+    icon: "MessageSquareCode",
+    flowIn: true,
+    flowOut: OUT,
+    slots: [
+      { id: "model", kind: "model", label: "Model", required: true },
+      { id: "tools", kind: "tool", label: "Tools", multiple: true },
+      { id: "mcp", kind: "mcp", label: "MCP", multiple: true },
+    ],
+    fields: [
+      { key: "name", label: "Step name", type: "text", required: true, help: "Used as the LangGraph node name." },
+      { key: "instructions", label: "Instructions", type: "textarea", uploadable: true, placeholder: "You are…", help: "System prompt. Use {{variable}}, {{input}} or {{last_message}} to insert values." },
+      {
+        key: "send",
+        label: "Send to the model",
+        type: "select",
+        options: [
+          { value: "conversation", label: "The whole conversation" },
+          { value: "prompt", label: "Only this prompt" },
+          { value: "both", label: "Conversation + this prompt" },
+        ],
+      },
+      { key: "prompt", label: "Prompt", type: "textarea", placeholder: "Summarise this: {{last_message}}", showIf: { key: "send", equals: ["prompt", "both"] } },
+      {
+        key: "output",
+        label: "Save the reply to",
+        type: "select",
+        options: [
+          { value: "messages", label: "The conversation (as an AI message)" },
+          { value: "variable", label: "A variable" },
+          { value: "extract", label: "Variables (structured fields)" },
+        ],
+      },
+      { key: "outputVar", label: "Variable name", type: "text", placeholder: "summary", showIf: { key: "output", equals: ["variable"] } },
+      { key: "extract", label: "Fields to extract", type: "params", help: "The model fills each field; each becomes a variable of the same name.", showIf: { key: "output", equals: ["extract"] } },
+      { key: "routeOnTools", label: "Route on tool calls", type: "toggle", help: "Adds two outputs: “Tool calls” when the model wants to use a tool, “Done” otherwise. Needs tools connected." },
+    ],
+    defaults: { name: "call_model", instructions: "You are a helpful assistant.", send: "conversation", prompt: "", output: "messages", outputVar: "", extract: [], routeOnTools: false },
+    availability: "ready",
+    packages: ["langchain"],
+  },
+  {
+    type: "graph.tools",
+    category: "graph",
+    group: "Steps",
+    label: "Execute Tools",
+    description: "Runs every tool call the previous LLM Call asked for and adds the results to the conversation (LangGraph ToolNode).",
+    usage: "Put it after an LLM Call’s “Tool calls” output and connect back to the LLM Call — that loop is a custom ReAct agent. Connect the same tools here.",
+    icon: "Hammer",
+    flowIn: true,
+    flowOut: OUT,
+    slots: [
+      { id: "tools", kind: "tool", label: "Tools", multiple: true, required: true },
+      { id: "mcp", kind: "mcp", label: "MCP", multiple: true },
+    ],
+    fields: [{ key: "name", label: "Step name", type: "text", required: true }],
+    defaults: { name: "tools" },
+    availability: "ready",
+    packages: ["@langchain/langgraph"],
+  },
+  {
+    type: "graph.runTool",
+    category: "graph",
+    group: "Steps",
+    label: "Run Tool",
+    description: "Calls one tool directly with arguments you choose — no model involved.",
+    usage: "Use for fixed steps like “search the web for {{topic}}” or “fetch the order”, then save the result to a variable.",
+    icon: "Play",
+    flowIn: true,
+    flowOut: OUT,
+    slots: [{ id: "tools", kind: "tool", label: "Tool", required: true }],
+    fields: [
+      { key: "name", label: "Step name", type: "text", required: true },
+      { key: "args", label: "Arguments", type: "keyvalue", help: "Argument name → value. Values can use {{variable}}, {{input}}, {{last_message}}." },
+      { key: "outputVar", label: "Save result to variable", type: "text", placeholder: "Leave empty to add it to the conversation" },
+    ],
+    defaults: { name: "run_tool", args: [{ key: "query", value: "{{input}}" }], outputVar: "" },
+    availability: "ready",
+  },
+  {
+    type: "graph.set",
+    category: "graph",
+    group: "Data",
+    label: "Set Variables",
+    description: "Writes values into the workflow’s variables, using text with {{placeholders}}.",
+    usage: "Use to prepare data for later steps, keep counters or format text.",
+    icon: "Variable",
+    flowIn: true,
+    flowOut: OUT,
+    fields: [
+      { key: "name", label: "Step name", type: "text", required: true },
+      { key: "assignments", label: "Assignments", type: "keyvalue", help: "Variable → value. Example: topic → {{input}}" },
+    ],
+    defaults: { name: "set_variables", assignments: [{ key: "topic", value: "{{input}}" }] },
+    availability: "ready",
+  },
+  {
+    type: "graph.code",
+    category: "graph",
+    group: "Data",
+    label: "Custom Code",
+    description: "Your own TypeScript/JavaScript step. Receives the state, returns the fields to update.",
+    usage: "For logic that has no block yet. Return e.g. { score: 3 } or { messages: [{ role: \"assistant\", content: \"…\" }] }.",
+    icon: "Braces",
+    flowIn: true,
+    flowOut: OUT,
+    fields: [
+      { key: "name", label: "Step name", type: "text", required: true },
+      { key: "code", label: "Function body", type: "code", uploadable: true, help: "Has access to `state` (messages + your variables) and AIMessage. Return an object with the fields to update; declare any variable you write in the Variables panel." },
+    ],
+    defaults: { name: "custom_step", code: "const last = state.messages.at(-1)?.text ?? \"\";\nconst words = last.split(/\\s+/).filter(Boolean).length;\n// Return the state fields to update — messages, or variables declared in the Variables panel.\nreturn { messages: [new AIMessage(`That message had ${words} words.`)] };" },
+    availability: "export-only",
+    availabilityNote: "Custom code runs in exported code only — it is never executed on AgentsKit servers.",
   },
 
   // ───────────────────────── Models
@@ -758,12 +887,12 @@ export const COMPONENTS: ComponentDef[] = [
     type: "logic.condition",
     category: "logic",
     label: "Conditional Router",
-    description: "Routes on rules evaluated against the latest message. The first matching rule wins; otherwise Else.",
+    description: "Routes on rules checked against the latest message or a variable. The first matching rule wins; otherwise Else.",
     usage: "Use for deterministic routing on keywords or patterns, without an extra LLM call.",
     icon: "Split",
     flowIn: true,
     branchesFrom: "rules",
-    fields: [{ key: "rules", label: "Rules", type: "rules" }],
+    fields: [SUBJECT_FIELD, { key: "rules", label: "Rules", type: "rules" }],
     defaults: { rules: [{ id: "r1", label: "refund", operator: "contains", value: "refund" }] },
     availability: "ready",
   },
@@ -771,7 +900,7 @@ export const COMPONENTS: ComponentDef[] = [
     type: "logic.ifElse",
     category: "logic",
     label: "If / Else",
-    description: "Two-way branch on a single condition over the latest message.",
+    description: "Two-way branch on one condition — over the latest message or any workflow variable.",
     usage: "Use for simple yes/no decisions.",
     icon: "GitBranch",
     flowIn: true,
@@ -780,10 +909,11 @@ export const COMPONENTS: ComponentDef[] = [
       { id: "false", kind: "flow", label: "False" },
     ],
     fields: [
+      SUBJECT_FIELD,
       { key: "operator", label: "Operator", type: "select", options: OPERATORS() },
       { key: "value", label: "Value", type: "text" },
     ],
-    defaults: { operator: "contains", value: "urgent" },
+    defaults: { subject: "", operator: "contains", value: "urgent" },
     availability: "ready",
   },
   {
@@ -820,7 +950,8 @@ export const COMPONENTS: ComponentDef[] = [
     ],
     fields: [
       { key: "maxIterations", label: "Max iterations", type: "number", min: 1, max: 50 },
-      { key: "operator", label: "Stop when latest message", type: "select", options: OPERATORS() },
+      SUBJECT_FIELD,
+      { key: "operator", label: "Stop when it", type: "select", options: OPERATORS() },
       { key: "value", label: "Value", type: "text" },
     ],
     defaults: { maxIterations: 3, operator: "contains", value: "APPROVED" },
@@ -943,6 +1074,10 @@ function OPERATORS() {
     { value: "equals", label: "equals" },
     { value: "startsWith", label: "starts with" },
     { value: "regex", label: "matches regex" },
+    { value: "gte", label: "is at least (number)" },
+    { value: "lte", label: "is at most (number)" },
+    { value: "gt", label: "is greater than (number)" },
+    { value: "lt", label: "is less than (number)" },
     { value: "lengthGt", label: "length greater than" },
   ];
 }
@@ -968,6 +1103,12 @@ export function categoryOf(type: string) {
 export function flowOutputs(type: string, config: Record<string, unknown>) {
   const def = getComponent(type);
   if (!def) return [];
+  if (type === "graph.llm" && config.routeOnTools) {
+    return [
+      { id: "tools", kind: "flow" as const, label: "Tool calls" },
+      { id: "done", kind: "flow" as const, label: "Done" },
+    ];
+  }
   if (def.branchesFrom) {
     const items = (config[def.branchesFrom] as { id: string; label: string }[]) ?? [];
     const outs = items.map((i) => ({ id: i.id, kind: "flow" as const, label: i.label || i.id }));

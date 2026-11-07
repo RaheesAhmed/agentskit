@@ -15,6 +15,7 @@ export type PortKind =
 
 export type CategoryId =
   | "agents"
+  | "graph"
   | "models"
   | "memory"
   | "tools"
@@ -37,7 +38,8 @@ export type FieldType =
   | "routes"
   | "code"
   | "combo"
-  | "files";
+  | "files"
+  | "variable";
 
 export interface FieldOption {
   value: string;
@@ -121,9 +123,20 @@ export interface WorkflowEdge {
   targetHandle: string;
 }
 
+export type StateVarType = "text" | "number" | "boolean" | "list" | "json";
+
+/** A custom field in the LangGraph state, readable/writable by any step. */
+export interface StateVar {
+  name: string;
+  type: StateVarType;
+  description?: string;
+}
+
 export interface Workflow {
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
+  /** Custom state variables (in addition to the conversation messages) */
+  state?: StateVar[];
 }
 
 export interface Project {

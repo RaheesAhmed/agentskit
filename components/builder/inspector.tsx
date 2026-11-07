@@ -6,11 +6,16 @@ import { useBuilder, type AkNode } from "@/lib/builder/store";
 import { getComponent, categoryOf, COMPONENTS } from "@/lib/workflow/registry";
 import type { ComponentDef, PortDef } from "@/lib/workflow/types";
 import { FieldEditor } from "./fields";
+import { toWorkflow } from "@/lib/builder/store";
+import { workflowVariables, TYPE_LABELS, RESERVED_NAMES } from "@/lib/workflow/state";
+import type { StateVar, StateVarType } from "@/lib/workflow/types";
+import { Select } from "../ui/field";
+import { Variable } from "lucide-react";
 import { NodeIcon } from "../ui/node-icon";
 import { Button } from "../ui/button";
 import { Badge, Input, Label, Textarea } from "../ui/field";
 import { Menu } from "../ui/menu";
-import { cn } from "@/lib/utils";
+import { cn, toIdent } from "@/lib/utils";
 import type { ValidationResult } from "@/lib/workflow/validate";
 
 export function Inspector({
@@ -37,7 +42,7 @@ function WorkflowInspector({ description, onDescription, validation, onFocusNode
   const edges = useBuilder((s) => s.edges);
   const name = useBuilder((s) => s.projectName);
   const setName = useBuilder((s) => s.setName);
-  const agents = nodes.filter((n) => n.data.kind.startsWith("agent.")).length;
+  const agents = nodes.filter((n) => n.data.kind.startsWith("agent.") || n.data.kind === "graph.llm").length;
   const tools = nodes.filter((n) => getComponent(n.data.kind)?.provides === "tool" || n.data.kind.startsWith("mcp.")).length;
 
   return (
@@ -55,11 +60,12 @@ function WorkflowInspector({ description, onDescription, validation, onFocusNode
           </div>
         </div>
       </div>
+      <VariablesPanel />
       <div className="grid grid-cols-3 gap-2">
         {[
           ["Components", nodes.length],
           ["Connections", edges.length],
-          ["Agents", agents],
+          ["AI steps", agents],
         ].map(([l, v]) => (
           <div key={l} className="rounded-lg border border-line bg-subtle p-2.5">
             <div className="text-lg font-semibold tabular-nums">{v}</div>
@@ -156,6 +162,11 @@ function NodeInspector({ node, validation, onFocusNode }: { node: AkNode; valida
   const del = useBuilder((s) => s.deleteNodes);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const cfg = node.data.config;
+  const nodesAll = useBuilder((s) => s.nodes);
+  const edgesAll = useBuilder((s) => s.edges);
+  const stateVars = useBuilder((s) => s.stateVars);
+  const variables = workflowVariables(toWorkflow(nodesAll, edgesAll, stateVars));
+  const usesTemplates = node.data.kind.startsWith("graph.") && node.data.kind !== "graph.tools" && node.data.kind !== "graph.code";
 
   const visible = def.fields.filter((f) => !f.showIf || f.showIf.equals.includes(cfg[f.showIf.key] as string));
   const basic = visible.filter((f) => !f.advanced);
@@ -198,10 +209,11 @@ function NodeInspector({ node, validation, onFocusNode }: { node: AkNode; valida
 
       {def.slots && def.slots.length > 0 && <Connections node={node} slots={def.slots} onFocusNode={onFocusNode} />}
 
+      {usesTemplates && <PlaceholderHint variables={variables} />}
       {basic.length > 0 && (
         <div className="space-y-4 border-b border-line p-4">
           {basic.map((f) => (
-            <FieldEditor key={f.key} id={`${node.id}-${f.key}`} field={f} value={cfg[f.key]} onChange={(v) => updateConfig(node.id, { [f.key]: v })} onPatch={(patch) => updateConfig(node.id, patch)} />
+            <FieldEditor key={f.key} id={`${node.id}-${f.key}`} field={f} value={cfg[f.key]} onChange={(v) => updateConfig(node.id, { [f.key]: v })} onPatch={(patch) => updateConfig(node.id, patch)} variables={variables} />
           ))}
         </div>
       )}
@@ -214,7 +226,7 @@ function NodeInspector({ node, validation, onFocusNode }: { node: AkNode; valida
           {showAdvanced && (
             <div className="space-y-4 px-4 pb-4">
               {advanced.map((f) => (
-                <FieldEditor key={f.key} id={`${node.id}-${f.key}`} field={f} value={cfg[f.key]} onChange={(v) => updateConfig(node.id, { [f.key]: v })} onPatch={(patch) => updateConfig(node.id, patch)} />
+                <FieldEditor key={f.key} id={`${node.id}-${f.key}`} field={f} value={cfg[f.key]} onChange={(v) => updateConfig(node.id, { [f.key]: v })} onPatch={(patch) => updateConfig(node.id, patch)} variables={variables} />
               ))}
             </div>
           )}
@@ -322,5 +334,108 @@ function AddMenu({ options, onPick, label }: { options: ComponentDef[]; onPick: 
         disabled: o.availability === "planned",
       }))}
     />
+  );
+}
+
+/** Shows which {{placeholders}} can be used in this step's text fields. */
+function PlaceholderHint({ variables }: { variables: StateVar[] }) {
+  const [copied, setCopied] = useState<string | null>(null);
+  const items = ["input", "last_message", ...variables.map((v) => v.name)];
+  return (
+    <div className="border-b border-line px-4 py-3">
+      <div className="text-[11.5px] font-medium text-muted">Insert values into text with placeholders — click to copy:</div>
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        {items.map((k) => (
+          <button
+            key={k}
+            onClick={() => {
+              navigator.clipboard?.writeText(`{{${k}}}`).catch(() => {});
+              setCopied(k);
+              setTimeout(() => setCopied(null), 1000);
+            }}
+            title={k === "input" ? "The user's message" : k === "last_message" ? "The most recent message in the conversation" : variables.find((v) => v.name === k)?.description ?? "Workflow variable"}
+            className="rounded-md border border-line bg-subtle px-1.5 py-0.5 font-mono text-[11px] text-muted hover:border-accent hover:text-accent"
+          >
+            {copied === k ? "copied" : `{{${k}}}`}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Declare workflow variables; variables written by steps appear automatically. */
+function VariablesPanel() {
+  const nodes = useBuilder((s) => s.nodes);
+  const edges = useBuilder((s) => s.edges);
+  const stateVars = useBuilder((s) => s.stateVars);
+  const setStateVars = useBuilder((s) => s.setStateVars);
+  const all = workflowVariables(toWorkflow(nodes, edges, stateVars));
+  const declared = new Set(stateVars.map((v) => toIdent(v.name, "")));
+  const implied = all.filter((v) => !declared.has(v.name));
+  const update = (i: number, patch: Partial<StateVar>) => setStateVars(stateVars.map((v, j) => (j === i ? { ...v, ...patch } : v)));
+
+  return (
+    <div>
+      <div className="mb-2 flex items-center justify-between">
+        <span className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-faint uppercase">
+          <Variable className="size-3.5" /> Variables
+        </span>
+        <button
+          onClick={() => {
+            let name = "variable";
+            let i = 2;
+            const taken = new Set(all.map((v) => v.name));
+            while (taken.has(name)) name = `variable_${i++}`;
+            setStateVars([...stateVars, { name, type: "text", description: "" }]);
+          }}
+          className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium text-accent hover:bg-accent-soft"
+        >
+          <Plus className="size-3" /> Add
+        </button>
+      </div>
+      {all.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-line px-3 py-2.5 text-[12px] leading-relaxed text-muted">
+          Variables hold data between steps — like a topic, a score or a summary. Steps that save to a variable create it automatically.
+        </p>
+      ) : (
+        <div className="space-y-1.5">
+          {stateVars.map((v, i) => {
+            const clash = RESERVED_NAMES.has(toIdent(v.name, ""));
+            return (
+              <div key={i} className="rounded-lg border border-line bg-subtle p-2">
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    value={v.name}
+                    onChange={(e) => update(i, { name: e.target.value.replace(/[^a-zA-Z0-9_]/g, "_") })}
+                    aria-label="Variable name"
+                    className={cn("h-7 flex-1 font-mono text-[12px]", clash && "border-err")}
+                  />
+                  <Select value={v.type} onChange={(e) => update(i, { type: e.target.value as StateVarType })} aria-label="Type" className="h-7 w-28 text-[12px]">
+                    {Object.entries(TYPE_LABELS).map(([k, l]) => (
+                      <option key={k} value={k}>
+                        {l}
+                      </option>
+                    ))}
+                  </Select>
+                  <button onClick={() => setStateVars(stateVars.filter((_, j) => j !== i))} className="text-faint hover:text-err" aria-label={`Remove ${v.name}`}>
+                    <Trash2 className="size-3.5" />
+                  </button>
+                </div>
+                <Input value={v.description ?? ""} onChange={(e) => update(i, { description: e.target.value })} placeholder="What it holds (optional)" aria-label="Description" className="mt-1.5 h-7 text-[12px]" />
+                {clash && <p className="mt-1 text-[11px] text-err">“{v.name}” is reserved — pick another name.</p>}
+              </div>
+            );
+          })}
+          {implied.map((v) => (
+            <div key={v.name} className="flex items-center gap-2 rounded-lg border border-dashed border-line px-2 py-1.5 text-[12px]">
+              <span className="font-mono">{v.name}</span>
+              <span className="text-faint">· {TYPE_LABELS[v.type]}</span>
+              <span className="ml-auto truncate text-[11px] text-faint">{v.description}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }

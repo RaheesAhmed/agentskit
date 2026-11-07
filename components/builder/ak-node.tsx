@@ -58,9 +58,28 @@ function summary(kind: string, c: Record<string, unknown>): string | null {
     case "rag.embeddings":
       return s(c.model);
     case "logic.ifElse":
-      return `if message ${s(c.operator)} “${s(c.value)}”`;
+      return `if ${s(c.subject) || "message"} ${s(c.operator)} “${s(c.value)}”`;
     case "logic.loop":
-      return `max ${c.maxIterations} · stop when ${s(c.operator)} “${s(c.value)}”`;
+      return `max ${c.maxIterations} · stop when ${s(c.subject) || "message"} ${s(c.operator)} “${s(c.value)}”`;
+    case "logic.condition":
+      return c.subject ? `Checks ${s(c.subject)}` : "Checks the latest message";
+    case "graph.llm": {
+      const out =
+        c.output === "extract"
+          ? `Extract → ${((c.extract as { name: string }[]) ?? []).map((f) => f.name).filter(Boolean).join(", ") || "…"}`
+          : c.output === "variable"
+            ? `Reply → ${s(c.outputVar) || "…"}`
+            : "Reply → conversation";
+      return `${out}${c.routeOnTools ? " · routes on tool calls" : ""}`;
+    }
+    case "graph.tools":
+      return "Runs the tool calls the model requested";
+    case "graph.runTool":
+      return `Result → ${s(c.outputVar) || "conversation"}`;
+    case "graph.set":
+      return ((c.assignments as { key: string; value: string }[]) ?? []).filter((a) => a.key).map((a) => `${a.key} = ${a.value}`).join(" · ") || "Nothing set yet";
+    case "graph.code":
+      return s(c.code).split("\n").find((l) => l.trim() && !l.trim().startsWith("//")) ?? null;
     case "logic.approval":
       return s(c.question);
     case "skill.add":

@@ -6,7 +6,8 @@ import { WorkflowGraph, cfg } from "../workflow/graph";
 import { getComponent, flowOutputs, isAgentType } from "../workflow/registry";
 import { PACKAGE_VERSIONS, envsIn, packageOf, prebuiltTool, printExpr, providerInfo, providerKeyEnv, refsIn, type Ref } from "../workflow/catalog";
 import { migrateWorkflow } from "../workflow/migrate";
-import type { KeyValue, ParamDef, Project, RouteDef, RuleDef, UploadRef, WorkflowNode } from "../workflow/types";
+import { workflowVariables } from "../workflow/state";
+import type { KeyValue, ParamDef, Project, RouteDef, RuleDef, StateVar, UploadRef, WorkflowNode } from "../workflow/types";
 import { toCamel, toIdent } from "../utils";
 
 export type ExportLanguage = "ts" | "js";
@@ -603,7 +604,7 @@ export const ${name} = [
     const st = g.slot(n.id, "memory").find((m) => m.type === "memory.shortTerm");
     if (st) {
       aImports.add("langchain", "summarizationMiddleware");
-      mw.push(`summarizationMiddleware({\n  model: ${modelOf(st) ?? modelOf(n)},\n  trigger: { tokens: ${Number(cfg(st, "triggerTokens", 4000))} },\n  keep: { messages: ${Number(cfg(st, "keepMessages", 20))} },\n})`);
+      mw.push(`summarizationMiddleware({\n  model: ${modelOf(st) ?? modelOf(n) ?? (n.type === "agent.sub" ? subParentModel(n) : undefined) ?? missingModel},\n  trigger: { tokens: ${Number(cfg(st, "triggerTokens", 4000))} },\n  keep: { messages: ${Number(cfg(st, "keepMessages", 20))} },\n})`);
     }
     return mw;
   };
@@ -612,15 +613,30 @@ export const ${name} = [
   const subNeedsInstance = subAgentNodes.filter((s) => g.consumers(s.id).some((c) => c.type !== "agent.deep"));
   const missingModel = "undefined as never /* connect a model */";
 
+  /** Sub-agents with conversation-style memory keep their own history per parent thread. */
+  const subRemembers = (s: WorkflowNode) => g.slot(s.id, "memory").some((m) => ["memory.conversation", "memory.checkpoint", "memory.persistent", "memory.shortTerm"].includes(m.type));
   for (const s of subNeedsInstance) {
     aImports.add("langchain", "createAgent");
     const refs = toolRefs(s);
     noteRefs(refs);
     needs.models = true;
+    const mw = middlewareFor(s);
+    const extra: string[] = [];
+    if (subRemembers(s)) {
+      aImports.add("@langchain/langgraph", "MemorySaver");
+      extra.push(`  // Remembers earlier delegations within the same conversation thread.\n  checkpointer: new MemorySaver(),`);
+    }
+    if (usesStore(s) && store) {
+      needs.memory = true;
+      extra.push(`  store: ${store},`);
+    }
     aLines.push(
-      `// Sub-agent: ${s.data.label}\nexport const ${v(s, "_agent")} = createAgent({\n  name: ${str(toIdent(cfg(s, "name", s.data.label)))},\n  model: ${subParentModel(s) ?? missingModel},\n  tools: [${refs.join(", ")}],\n  systemPrompt: ${promptOf(s, { inlineSkills: true })},\n});`,
+      `// Sub-agent: ${s.data.label}\nexport const ${v(s, "_agent")} = createAgent({\n  name: ${str(toIdent(cfg(s, "name", s.data.label)))},\n  model: ${subParentModel(s) ?? missingModel},\n  tools: [${refs.join(", ")}],\n  systemPrompt: ${promptOf(s, { inlineSkills: true })},${mw.length ? `\n  middleware: [\n    ${mw.map((m) => indent(m, 4).trim()).join(",\n    ")},\n  ],` : ""}${extra.length ? `\n${extra.join("\n")}` : ""}\n});`,
     );
   }
+  /** Config for invoking a sub-agent: its own thread when it has memory. */
+  const subConfig = (s: WorkflowNode, parentConfig: string) =>
+    subRemembers(s) ? `, { configurable: { thread_id: \`\${${parentConfig}?.configurable?.thread_id ?? "default"}:${toIdent(cfg(s, "name", s.data.label))}\` } }` : "";
 
   let deepImports = false;
   let fsBackend = false;
@@ -666,7 +682,7 @@ export const ${name} = [
         const sname = toIdent(cfg(s, "name", s.data.label));
         const dv = vars.get(`${s.id}_ask`, `ask_${sname}`);
         aLines.push(
-          `// Delegation tool: lets ${a.data.label} hand work to ${s.data.label}\nexport const ${dv} = tool(\n  async ({ task }) => {\n    const result = await ${v(s, "_agent")}.invoke({ messages: [{ role: "user", content: task }] });\n    return result.messages.at(-1)?.text ?? "";\n  },\n  {\n    name: ${str(`ask_${sname}`)},\n    description: ${str(cfg(s, "description", ""))},\n    schema: z.object({ task: z.string().describe("A complete, self-contained instruction for this specialist") }),\n  },\n);`,
+          `// Delegation tool: lets ${a.data.label} hand work to ${s.data.label}\nexport const ${dv} = tool(\n  async ({ task }${subRemembers(s) ? ", config" : ""}) => {\n    const result = await ${v(s, "_agent")}.invoke({ messages: [{ role: "user", content: task }] }${subConfig(s, "config")});\n    return result.messages.at(-1)?.text ?? "";\n  },\n  {\n    name: ${str(`ask_${sname}`)},\n    description: ${str(cfg(s, "description", ""))},\n    schema: z.object({ task: z.string().describe("A complete, self-contained instruction for this specialist") }),\n  },\n);`,
         );
         return dv;
       });
@@ -702,6 +718,45 @@ export const ${name} = [
   const graphHelpers = new Set<string>();
   let usesModels = false;
   const N = (fn: string) => `const ${fn}${T(": GraphNode<typeof State>")} =`;
+  const variables = workflowVariables(project.workflow);
+  const varNames = new Set(variables.map((x) => x.name));
+  /** Expression for the value a condition checks. */
+  const subjectExpr = (n: WorkflowNode) => {
+    const name = toIdent(cfg<string>(n, "subject", ""), "");
+    if (name && varNames.has(name)) {
+      graphHelpers.add("asText");
+      return `asText(state.${name})`;
+    }
+    graphHelpers.add("lastText");
+    return "lastText(state.messages)";
+  };
+  const renderExpr = (template: string) => {
+    graphHelpers.add("render");
+    return `render(${tpl(template)}, state)`;
+  };
+  const needsGraph = { tools: false, mcp: false, aiMessage: false, toolNode: false };
+  const graphToolRefs = (n: WorkflowNode, opts: { executable: boolean }) =>
+    toolRefs(n).filter((r) => {
+      const t = g.slot(n.id, "tools").find((x) => r.endsWith(`tools.${v(x, "_tool")}`));
+      const spec = t?.type.startsWith("prebuilt.") ? prebuiltTool(t.type.slice(9)) : undefined;
+      if (opts.executable && spec?.provider) {
+        warnings.push(`${spec.label} runs on the model provider's servers, so ${n.data.label} can't execute it — connect it to the LLM Call only.`);
+        return false;
+      }
+      if (r.includes("tools.")) needsGraph.tools = true;
+      if (r.includes("mcpTools")) needsGraph.mcp = true;
+      return true;
+    });
+  const coerceExpr = (expr: string, type: StateVar["type"]) => {
+    if (type === "number") return `Number(${expr})`;
+    if (type === "boolean") return `/^(true|yes|1)$/i.test(${expr})`;
+    if (type === "list" || type === "json") {
+      graphHelpers.add("parseValue");
+      return `parseValue(${expr})${T(type === "list" ? " as unknown[]" : " as Record<string, unknown>")}`;
+    }
+    return expr;
+  };
+  const typeOfVar = (name: string) => variables.find((x) => x.name === name)?.type ?? "text";
 
   for (const n of flow) {
     const id = gName(n);
@@ -715,32 +770,32 @@ export const ${name} = [
       case "agent.multi": {
         usesModels = true;
         const members = g.slot(n.id, "agents").filter((s) => s.type === "agent.sub");
-        const list = members.map((m) => `{ name: ${str(cfg(m, "name", m.data.label))}, agent: agents.${v(m, "_agent")}${T(" as unknown as AgentLike")} }`);
+        const list = members.map((m) => `{ name: ${str(cfg(m, "name", m.data.label))}, agent: agents.${v(m, "_agent")}${T(" as unknown as AgentLike")}, thread: ${subRemembers(m) ? str(":" + toIdent(cfg(m, "name", m.data.label))) : "null"} }`);
         const sequential = cfg(n, "mode", "parallel") === "sequential";
         if (ts) {
           gImports.add("@langchain/core/messages", "type BaseMessage");
           gImports.add("@langchain/core/messages", "type BaseMessageLike");
         }
         nodeFns.push(
-          `${ts && !nodeFns.some((f) => f.includes("type AgentLike")) ? `type AgentLike = { invoke: (input: { messages: BaseMessageLike[] }) => Promise<{ messages: BaseMessage[] }> };\n\n` : ""}// ${n.data.label}: runs every member, then synthesises\nconst ${toCamel(id)}Members = [\n  ${list.join(",\n  ")}\n];\n${N(fn)} async (state) => {\n${
+          `${ts && !nodeFns.some((f) => f.includes("type AgentLike")) ? `type AgentLike = { invoke: (input: { messages: BaseMessageLike[] }, config?: Record<string, unknown>) => Promise<{ messages: BaseMessage[] }> };\n\n` : ""}// ${n.data.label}: runs every member, then synthesises\nconst ${toCamel(id)}Members = [\n  ${list.join(",\n  ")}\n];\n${N(fn)} async (state, config) => {\n  // Members with memory get their own thread, derived from this conversation's.\n  const threadFor = (suffix${T(": string | null")}) => (suffix ? { configurable: { thread_id: \`\${config?.configurable?.thread_id ?? "default"}\${suffix}\` } } : undefined);\n${
             sequential
-              ? `  const findings${T(": { name: string; text: string }[]")} = [];\n  let messages${T(": BaseMessageLike[]")} = [...state.messages];\n  for (const { name, agent } of ${toCamel(id)}Members) {\n    const result = await agent.invoke({ messages });\n    const answer = result.messages[result.messages.length - 1];\n    findings.push({ name, text: answer?.text ?? "" });\n    messages = [...messages, answer];\n  }`
-              : `  const findings = await Promise.all(\n    ${toCamel(id)}Members.map(async ({ name, agent }) => {\n      const result = await agent.invoke({ messages: state.messages });\n      return { name, text: result.messages.at(-1)?.text ?? "" };\n    }),\n  );`
+              ? `  const findings${T(": { name: string; text: string }[]")} = [];\n  let messages${T(": BaseMessageLike[]")} = [...state.messages];\n  for (const { name, agent, thread } of ${toCamel(id)}Members) {\n    const result = await agent.invoke({ messages }, threadFor(thread));\n    const answer = result.messages[result.messages.length - 1];\n    findings.push({ name, text: answer?.text ?? "" });\n    messages = [...messages, answer];\n  }`
+              : `  const findings = await Promise.all(\n    ${toCamel(id)}Members.map(async ({ name, agent, thread }) => {\n      const result = await agent.invoke({ messages: state.messages }, threadFor(thread));\n      return { name, text: result.messages.at(-1)?.text ?? "" };\n    }),\n  );`
           }\n  const summary = await ${modelOf(n) ?? missingModel}.invoke([\n    { role: "system", content: ${tpl(cfg(n, "synthesisPrompt", ""))} },\n    ...state.messages,\n    { role: "user", content: findings.map((f) => \`## \${f.name}\\n\${f.text}\`).join("\\n\\n") },\n  ]);\n  return { messages: [summary] };\n};`,
         );
         break;
       }
       case "logic.condition": {
-        graphHelpers.add("lastText").add("matches");
+        graphHelpers.add("matches");
         const rules = cfg<RuleDef[]>(n, "rules", []);
         nodeFns.push(
-          `// ${n.data.label}: first matching rule wins\nconst ${toCamel(id)}Rules = ${JSON.stringify(rules.map((r) => ({ route: r.id, operator: r.operator, value: r.value })), null, 2)};\n${N(fn)} async (state) => {\n  const text = lastText(state.messages);\n  const hit = ${toCamel(id)}Rules.find((r) => matches(text, r.operator, r.value));\n  return { route: hit ? hit.route : "else" };\n};`,
+          `// ${n.data.label}: first matching rule wins\nconst ${toCamel(id)}Rules = ${JSON.stringify(rules.map((r) => ({ route: r.id, operator: r.operator, value: r.value })), null, 2)};\n${N(fn)} async (state) => {\n  const text = ${subjectExpr(n)};\n  const hit = ${toCamel(id)}Rules.find((r) => matches(text, r.operator, r.value));\n  return { route: hit ? hit.route : "else" };\n};`,
         );
         break;
       }
       case "logic.ifElse":
-        graphHelpers.add("lastText").add("matches");
-        nodeFns.push(`// ${n.data.label}\n${N(fn)} async (state) => ({\n  route: matches(lastText(state.messages), ${str(cfg(n, "operator", "contains"))}, ${str(cfg(n, "value", ""))}) ? "true" : "false",\n});`);
+        graphHelpers.add("matches");
+        nodeFns.push(`// ${n.data.label}\n${N(fn)} async (state) => ({\n  route: matches(${subjectExpr(n)}, ${str(cfg(n, "operator", "contains"))}, ${str(cfg(n, "value", ""))}) ? "true" : "false",\n});`);
         break;
       case "logic.router": {
         usesModels = true;
@@ -766,9 +821,9 @@ ${N(fn)} async (state) => {
         break;
       }
       case "logic.loop":
-        graphHelpers.add("lastText").add("matches");
+        graphHelpers.add("matches");
         nodeFns.push(
-          `// ${n.data.label}: stops after ${cfg<number>(n, "maxIterations", 3)} passes or when the condition matches\n${N(fn)} async (state) => {\n  const count = (state.iterations[${str(id)}] ?? 0) + 1;\n  const stop = count >= ${Number(cfg(n, "maxIterations", 3))} || matches(lastText(state.messages), ${str(cfg(n, "operator", "contains"))}, ${str(cfg(n, "value", ""))});\n  return { iterations: { [${str(id)}]: count }, route: stop ? "done" : "continue" };\n};`,
+          `// ${n.data.label}: stops after ${cfg<number>(n, "maxIterations", 3)} passes or when the condition matches\n${N(fn)} async (state) => {\n  const count = (state.iterations[${str(id)}] ?? 0) + 1;\n  const stop = count >= ${Number(cfg(n, "maxIterations", 3))} || matches(${subjectExpr(n)}, ${str(cfg(n, "operator", "contains"))}, ${str(cfg(n, "value", ""))});\n  return { iterations: { [${str(id)}]: count }, route: stop ? "done" : "continue" };\n};`,
         );
         break;
       case "logic.approval":
@@ -778,6 +833,68 @@ ${N(fn)} async (state) => {
           `// ${n.data.label}: pauses until resumed with new Command({ resume: "yes" | "no" })\n${N(fn)} async (state) => {\n  const decision${T(": unknown")} = interrupt({ question: ${str(cfg(n, "question", "Approve?"))}, content: lastText(state.messages) });\n  const approved = decision === true || /^(y|yes|approve|approved|true)$/i.test(String(decision).trim());\n  return { route: approved ? "approved" : "rejected" };\n};`,
         );
         break;
+      case "graph.llm": {
+        usesModels = true;
+        const model = modelOf(n) ?? missingModel;
+        const send = cfg(n, "send", "conversation");
+        const output = cfg(n, "output", "messages");
+        const route = !!n.data.config.routeOnTools;
+        const toolList = graphToolRefs(n, { executable: false });
+        const parts: string[] = [];
+        if (cfg<string>(n, "instructions", "").trim()) parts.push(`{ role: "system", content: ${renderExpr(cfg(n, "instructions", ""))} }`);
+        if (send !== "prompt") parts.push("...state.messages");
+        if (send !== "conversation") parts.push(`{ role: "user", content: ${renderExpr(cfg(n, "prompt", ""))} }`);
+        const call = `[\n    ${parts.join(",\n    ")},\n  ]`;
+        const base = toCamel(id);
+        if (output === "extract") {
+          const fields = (cfg<ParamDef[]>(n, "extract", []) ?? []).filter((f) => f.name);
+          nodeFns.push(
+            `// ${n.data.label}: asks the model for structured fields and stores each as a variable\nconst ${base}Schema = ${zodFor(fields)};\n${N(fn)} async (state) => {\n  const result = await ${model}.withStructuredOutput(${base}Schema).invoke(${call});\n  return result;\n};`,
+          );
+        } else {
+          const bound = toolList.length ? `${base}Model` : model;
+          const outVar = toIdent(cfg<string>(n, "outputVar", ""), "");
+          const ret: string[] = [];
+          if (output === "messages" || route) ret.push("messages: [response]");
+          if (output === "variable" && outVar) ret.push(`${outVar}: response.text`);
+          if (route) ret.push(`route: response.tool_calls?.length ? "tools" : "done"`);
+          nodeFns.push(
+            `${toolList.length ? `// ${n.data.label}: the model can call these tools\nconst ${bound} = ${model}.bindTools([${toolList.join(", ")}]);\n` : ""}// ${n.data.label}\n${N(fn)} async (state) => {\n  const response = await ${bound}.invoke(${call});\n  return { ${ret.join(", ")} };\n};`,
+          );
+        }
+        break;
+      }
+      case "graph.tools": {
+        needsGraph.toolNode = true;
+        const toolList = graphToolRefs(n, { executable: true });
+        nodeFns.push(`// ${n.data.label}: runs the tool calls from the last AI message (LangGraph ToolNode)\nconst ${fn} = new ToolNode([${toolList.join(", ")}]);`);
+        break;
+      }
+      case "graph.runTool": {
+        const t = g.slot(n.id, "tools")[0];
+        const outVar = toIdent(cfg<string>(n, "outputVar", ""), "");
+        const args = (cfg<KeyValue[]>(n, "args", []) ?? []).filter((a) => a.key);
+        graphHelpers.add("parseValue");
+        if (t) needsGraph.tools = true;
+        const ref = t ? (isArrayTool(t) ? `tools.${v(t, "_tool")}[0]` : `tools.${v(t, "_tool")}`) : "undefined as never /* connect a tool */";
+        if (!outVar) needsGraph.aiMessage = true;
+        nodeFns.push(
+          `// ${n.data.label}: calls ${t ? t.data.label : "a tool"} directly\n${N(fn)} async (state) => {\n  const result = await ${ref}.invoke({\n${args.map((a) => `    ${toIdent(a.key)}: parseValue(${renderExpr(a.value)}),`).join("\n")}\n  }${T(" as never")});\n  const text = typeof result === "string" ? result : JSON.stringify(result);\n  return { ${outVar ? `${outVar}: text` : "messages: [new AIMessage(text)]"} };\n};`,
+        );
+        break;
+      }
+      case "graph.set": {
+        const rows = (cfg<KeyValue[]>(n, "assignments", []) ?? []).filter((a) => toIdent(a.key, ""));
+        nodeFns.push(
+          `// ${n.data.label}\n${N(fn)} async (state) => ({\n${rows.map((a) => `  ${toIdent(a.key)}: ${coerceExpr(renderExpr(a.value), typeOfVar(toIdent(a.key)))},`).join("\n")}\n});`,
+        );
+        break;
+      }
+      case "graph.code": {
+        needsGraph.aiMessage = true;
+        nodeFns.push(`// ${n.data.label}: custom code\n${N(fn)} async (state) => {\n${indent(cfg<string>(n, "code", "return {};"), 2)}\n};`);
+        break;
+      }
       default:
         if (isAgentType(n.type)) {
           const all = cfg(n, "outputMode", "last") === "all";
@@ -846,6 +963,10 @@ ${N(fn)} async (state) => {
     gImports.add("./lib/helpers.js", h);
   });
   if (agentNodes.length || subNeedsInstance.length) gImports.addRaw(`import * as agents from "./agents.js";`);
+  if (needsGraph.tools) gImports.addRaw(`import * as tools from "./tools.js";`);
+  if (needsGraph.mcp) gImports.add("./mcp.js", "mcpTools");
+  if (needsGraph.toolNode) gImports.add("@langchain/langgraph/prebuilt", "ToolNode");
+  if (needsGraph.aiMessage) gImports.add("@langchain/core/messages", "AIMessage");
   if (usesModels) gImports.addRaw(`import * as models from "./models.js";`);
   if (compileOpts.length) gImports.addRaw(`import * as memory from "./memory.js";`);
   const graphFile = `${gImports}
@@ -858,7 +979,7 @@ const State = new StateSchema({
   // Loop counters keyed by loop node.
   iterations: new ReducedValue(z.record(z.string(), z.number()).default(() => ({})), {
     reducer: (prev, next) => ({ ...prev, ...next }),
-  }),
+  }),${variables.length ? `\n  // Your workflow variables\n${variables.map((x) => `${x.description ? `  // ${x.description}\n` : ""}  ${x.name}: ${zodForVar(x)},`).join("\n")}` : ""}
 });
 
 ${nodeFns.join("\n\n")}
@@ -943,8 +1064,34 @@ export function lastText(messages${T(": BaseMessage[]")}) {
     case "equals": return t.trim().toLowerCase() === v.trim().toLowerCase();
     case "startsWith": return t.trim().toLowerCase().startsWith(v.toLowerCase());
     case "regex": return new RegExp(v, "i").test(t);
+    case "gte": return Number(t) >= Number(v);
+    case "lte": return Number(t) <= Number(v);
+    case "gt": return Number(t) > Number(v);
+    case "lt": return Number(t) < Number(v);
     case "lengthGt": return t.length > Number(v);
     default: return false;
+  }
+}`,
+    asText: `/** Any state value as text, for conditions. */
+export function asText(value${T(": unknown")}) {
+  return value === undefined || value === null ? "" : typeof value === "string" ? value : JSON.stringify(value);
+}`,
+    render: `${ts ? 'import type { BaseMessage } from "@langchain/core/messages";\n' : ""}/** Fills {{input}}, {{last_message}} and {{variable}} placeholders from the state. */
+export function render(template${T(": string")}, state${T(": { messages: BaseMessage[] }")}) {
+  const values = state${T(" as unknown as Record<string, unknown>")};
+  return template.replace(/\\{\\{\\s*([\\w.]+)\\s*\\}\\}/g, (_, key${T(": string")}) => {
+    if (key === "input") return [...state.messages].reverse().find((m) => m.type === "human")?.text ?? "";
+    if (key === "last_message") return state.messages.at(-1)?.text ?? "";
+    const v = values[key];
+    return v === undefined || v === null ? "" : typeof v === "string" ? v : JSON.stringify(v);
+  });
+}`,
+    parseValue: `/** Turns "42", "true" or JSON text into a value; anything else stays a string. */
+export function parseValue(text${T(": string")})${T(": unknown")} {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
   }
 }`,
     loadDocuments: `import { readFile } from "node:fs/promises";
@@ -1050,6 +1197,22 @@ export async function loadDocuments({ files = [], urls = [] }${T(": { files?: st
   });
 
   return { files, dependencies, devDependencies, envVars, warnings: [...new Set(warnings)], language: ts ? "ts" : "js" };
+}
+
+function zodForVar(v: StateVar) {
+  const d = v.description ? `.describe(${JSON.stringify(v.description)})` : "";
+  switch (v.type) {
+    case "number":
+      return `z.number().default(0)${d}`;
+    case "boolean":
+      return `z.boolean().default(false)${d}`;
+    case "list":
+      return `z.array(z.unknown()).default(() => [])${d}`;
+    case "json":
+      return `z.record(z.string(), z.unknown()).default(() => ({}))${d}`;
+    default:
+      return `z.string().default("")${d}`;
+  }
 }
 
 function topoResources(list: WorkflowNode[], g: WorkflowGraph) {
