@@ -69,7 +69,6 @@ body {
 body {
   font-family: var(--font-sans);
   font-size: 14px;
-  font-feature-settings: "ss01", "cv11";
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -94,26 +93,23 @@ body {
   border: 1px solid var(--line);
   color: var(--muted);
 }
-/* ───────── type scale (one family: Instrument Sans) */
-/* Headings use the narrower width and tight tracking for presence. */
+/* ───────── type scale (one family: Poppins) */
+/* Headings use tight tracking for presence. */
 .font-display {
   font-family: var(--font-sans);
   font-weight: 600;
-  font-stretch: 92%;
   letter-spacing: -0.02em;
 }
 .t-display {
   font-size: clamp(40px, 6vw, 64px);
   line-height: 1.04;
   font-weight: 600;
-  font-stretch: 90%;
   letter-spacing: -0.028em;
 }
 .t-title {
   font-size: 30px;
   line-height: 1.15;
   font-weight: 600;
-  font-stretch: 88%;
   letter-spacing: -0.025em;
 }
 .t-section {
