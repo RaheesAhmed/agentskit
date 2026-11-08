@@ -111,7 +111,7 @@ function BuilderInner({ project }: { project: Project }) {
   const [saved, setSaved] = useState<"saved" | "saving" | "unsaved">("saved");
   const [showLibrary, setShowLibrary] = useState(true);
   const [showInspector, setShowInspector] = useState(true);
-  const [bottom, setBottom] = useState<null | "test" | "logs" | "problems">(null);
+  const [bottom, setBottom] = useState<null | "test" | "events" | "logs" | "problems">(null);
   const [panelMax, setPanelMax] = useState(false);
   const [exporting, setExporting] = useState<Project | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);

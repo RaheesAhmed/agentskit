@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Activity, Maximize2, Minimize2, Play, Square, KeyRound, Check, X, Loader2, AlertCircle, MinusCircle, Pause, Wrench, ExternalLink, RotateCcw, MessageSquare, Info, ChevronDown } from "lucide-react";
-import { useBuilder, toWorkflow, type ToolActivity } from "@/lib/builder/store";
+import { useBuilder, toWorkflow, type StreamEntry, type ToolActivity } from "@/lib/builder/store";
 import { runRequirements } from "@/lib/runtime/requirements";
 import { credentialInfo, type RunEvent, type RunMessage, type ResumeState } from "@/lib/runtime/events";
 import { getUploads, uploadIdsIn } from "@/lib/store/files";
@@ -16,7 +16,7 @@ import { cn } from "@/lib/utils";
 import { voiceConfig } from "@/lib/workflow/voice";
 import { MicButton, SpeakerButton, useSpeech, useVoiceInput } from "./voice";
 
-type Tab = "test" | "logs" | "problems";
+type Tab = "test" | "events" | "logs" | "problems";
 
 export function BottomPanel({
   tab,
@@ -40,8 +40,10 @@ export function BottomPanel({
   projectName: string;
 }) {
   const events = useBuilder((s) => s.runEvents);
+  const streamCount = useBuilder((s) => s.stream.length);
   const tabs: { id: Tab; label: string; badge?: React.ReactNode }[] = [
     { id: "test", label: "Test" },
+    { id: "events", label: "Events", badge: streamCount ? <span className="text-faint">{streamCount}</span> : null },
     { id: "logs", label: "Execution logs", badge: events.length ? <span className="text-faint">{events.length}</span> : null },
     {
       id: "problems",
@@ -73,6 +75,7 @@ export function BottomPanel({
       </div>
       <div className="min-h-0 flex-1">
         {tab === "test" && <TestTab projectId={projectId} projectName={projectName} onFocusNode={onFocusNode} />}
+        {tab === "events" && <EventsTab onFocusNode={onFocusNode} />}
         {tab === "logs" && <LogsTab events={events} onFocusNode={onFocusNode} />}
         {tab === "problems" && (
           <div className="h-full overflow-y-auto p-3">
@@ -234,6 +237,12 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
     for (const [k, v] of Object.entries(drafts)) if (v.trim()) secretStore.set(k, v.trim(), remember);
     setDrafts({});
   };
+
+  const totalUsage = useMemo(() => {
+    const all = Object.values(runs).flatMap((r) => (r.usage ? [r.usage] : []));
+    if (!all.length) return null;
+    return all.reduce((a, u) => ({ input: a.input + u.input, output: a.output + u.output, total: a.total + u.total, calls: a.calls + u.calls }), { input: 0, output: 0, total: 0, calls: 0 });
+  }, [runs]);
 
   const ordered = useMemo(() => {
     const seen: string[] = [];
@@ -397,9 +406,15 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
                         )}
                       />
                       <span className="text-[12.5px] font-medium">{n.data.label}</span>
-                      <span className="min-w-0 flex-1 truncate text-[11.5px] text-muted">{r.detail}</span>
+                      <span className="min-w-0 flex-1 truncate text-[11.5px] text-muted">{r.status === "running" && r.step ? stepLabel(r.step) : r.detail}</span>
+                      {r.usage && (
+                        <span className="font-mono text-[11px] text-faint" title={`${r.usage.input} input · ${r.usage.output} output tokens across ${r.usage.calls} model call${r.usage.calls === 1 ? "" : "s"}`}>
+                          {formatTokens(r.usage.total)} tok
+                        </span>
+                      )}
                       {r.durationMs !== undefined && <span className="font-mono text-[11px] text-faint">{(r.durationMs / 1000).toFixed(2)}s</span>}
                     </button>
+                    {r.reasoning && <Reasoning text={r.reasoning} live={r.status === "running" && !body} />}
                     {calls.length > 0 && (
                       <div className="space-y-1.5 border-t border-line px-3 py-2">
                         {calls.map((c) => (
@@ -407,15 +422,22 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
                         ))}
                       </div>
                     )}
+                    {r.agents &&
+                      Object.entries(r.agents).map(([agent, text]) => (
+                        <div key={agent} className="border-t border-line px-3 py-2">
+                          <div className="mb-1 text-[11px] font-medium text-faint">{agent}</div>
+                          <div className="max-h-40 overflow-y-auto text-[12px] leading-relaxed whitespace-pre-wrap text-muted">{text.length > 3000 ? `…${text.slice(-3000)}` : text}</div>
+                        </div>
+                      ))}
                     {body && n.data.kind !== "logic.output" && n.data.kind !== "logic.input" && (
                       <div className="border-t border-line px-3 py-2 text-[12.5px] leading-relaxed whitespace-pre-wrap text-fg">
                         {body.length > 4000 ? `…${body.slice(-4000)}` : body}
                         {r.status === "running" && <span className="ml-0.5 inline-block h-3.5 w-1.5 translate-y-0.5 animate-pulse rounded-sm bg-accent" aria-hidden />}
                       </div>
                     )}
-                    {r.status === "running" && !body && !calls.some((c) => c.status === "running") && isAgentKind(n.data.kind) && (
+                    {r.status === "running" && !body && !r.reasoning && !calls.some((c) => c.status === "running" || c.status === "writing") && isAgentKind(n.data.kind) && (
                       <div className="flex items-center gap-2 border-t border-line px-3 py-2 text-[12px] text-muted">
-                        <Loader2 className="size-3.5 animate-spin" /> Thinking…
+                        <Loader2 className="size-3.5 animate-spin" /> {r.step ? stepLabel(r.step) : "Waiting for the model…"}
                       </div>
                     )}
                     {r.error && <div className="border-t border-line px-3 py-2 text-[12px] leading-relaxed whitespace-pre-wrap text-err">{r.error.slice(0, 1500)}</div>}
@@ -468,6 +490,11 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
                     <Check className="size-4" /> Completed
                   </span>
                   <span className="flex items-center gap-2">
+                    {totalUsage && (
+                      <span className="font-mono text-[11px] font-normal text-faint" title={`${totalUsage.input} input · ${totalUsage.output} output tokens · ${totalUsage.calls} model calls`}>
+                        {formatTokens(totalUsage.total)} tokens · {totalUsage.calls} call{totalUsage.calls === 1 ? "" : "s"}
+                      </span>
+                    )}
                     {voice && done.output && <SpeakerButton status={speech.status} onPlay={() => void speech.speak(done.output).then((err) => err && setVoiceError(err))} onStop={speech.stop} />}
                     <span className="font-mono text-[11px] font-normal text-faint">{(done.durationMs / 1000).toFixed(2)}s</span>
                   </span>
@@ -582,13 +609,15 @@ const isAgentKind = (kind: string) => kind.startsWith("agent.") || kind === "log
 function ToolCallRow({ call }: { call: ToolActivity }) {
   const [open, setOpen] = useState(false);
   let args = call.args;
-  try {
-    args = JSON.stringify(JSON.parse(call.args));
-  } catch {}
+  if (call.status !== "writing") {
+    try {
+      args = JSON.stringify(JSON.parse(call.args));
+    } catch {}
+  }
   return (
     <div className="rounded-md bg-subtle px-2 py-1.5 text-[11.5px]">
       <button onClick={() => setOpen((o) => !o)} className="flex w-full items-center gap-1.5 text-left">
-        {call.status === "running" ? (
+        {call.status === "running" || call.status === "writing" ? (
           <Loader2 className="size-3 shrink-0 animate-spin text-accent" />
         ) : call.status === "error" ? (
           <AlertCircle className="size-3 shrink-0 text-err" />
@@ -600,7 +629,7 @@ function ToolCallRow({ call }: { call: ToolActivity }) {
           {call.name}
         </span>
         <span className="min-w-0 flex-1 truncate font-mono text-faint">{args}</span>
-        <span className="shrink-0 text-faint">{call.status === "running" ? "running…" : open ? "hide" : "result"}</span>
+        <span className="shrink-0 text-faint">{call.status === "writing" ? "writing arguments…" : call.status === "running" ? "running…" : open ? "hide" : "result"}</span>
       </button>
       {open && call.output !== undefined && (
         <pre className="mt-1.5 max-h-48 overflow-auto rounded bg-panel p-2 font-mono text-[11px] leading-snug whitespace-pre-wrap text-muted">{call.output || "(empty)"}</pre>
@@ -670,6 +699,132 @@ function TracingCard({ enabled, onToggle, remember }: { enabled: boolean; onTogg
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+const STEP_LABELS: Record<string, string> = { model_request: "Calling the model…", tools: "Running tools…" };
+function stepLabel(step: string) {
+  return STEP_LABELS[step] ?? `${step.replace(/[._]/g, " ")}…`;
+}
+
+function formatTokens(n: number) {
+  return n >= 10_000 ? `${(n / 1000).toFixed(0)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+}
+
+/** Model reasoning ("thinking"), streamed live and collapsible afterwards. */
+function Reasoning({ text, live }: { text: string; live: boolean }) {
+  const [open, setOpen] = useState(true);
+  return (
+    <div className="border-t border-line px-3 py-2">
+      <button onClick={() => setOpen((o) => !o)} className="flex items-center gap-1.5 text-[11px] font-medium text-faint hover:text-fg">
+        <ChevronDown className={cn("size-3 transition-transform", !open && "-rotate-90")} />
+        {live ? "Thinking…" : "Reasoning"}
+      </button>
+      {open && (
+        <div className="mt-1 max-h-40 overflow-y-auto border-l-2 border-line pl-2.5 text-[12px] leading-relaxed whitespace-pre-wrap text-muted italic">
+          {text.length > 4000 ? `…${text.slice(-4000)}` : text}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const KIND_FILTERS = [
+  { id: "all", label: "All" },
+  { id: "messages", label: "Tokens", kinds: ["token", "reasoning"] },
+  { id: "tools", label: "Tools", kinds: ["tool_args", "tool_start", "tool_end"] },
+  { id: "steps", label: "Steps", kinds: ["node_start", "node_end", "node_error", "step", "interrupt", "done", "fatal"] },
+  { id: "usage", label: "Usage", kinds: ["usage"] },
+] as const;
+
+const KIND_LABEL: Record<StreamEntry["kind"], string> = {
+  token: "text-delta",
+  reasoning: "reasoning-delta",
+  tool_args: "tool-call-delta",
+  tool_start: "tool-started",
+  tool_end: "tool-finished",
+  usage: "usage",
+  step: "lifecycle",
+  custom: "custom",
+  node_start: "node-started",
+  node_end: "node-finished",
+  node_error: "node-error",
+  log: "log",
+  interrupt: "interrupt",
+  done: "done",
+  fatal: "error",
+};
+
+/** The live event stream of a run (LangChain Event Streaming v3), with deltas merged. */
+function EventsTab({ onFocusNode }: { onFocusNode: (id: string) => void }) {
+  const stream = useBuilder((s) => s.stream);
+  const startedAt = useBuilder((s) => s.runStartedAt);
+  const nodes = useBuilder((s) => s.nodes);
+  const [filter, setFilter] = useState<(typeof KIND_FILTERS)[number]["id"]>("all");
+  const [follow, setFollow] = useState(true);
+  const scroller = useRef<HTMLDivElement>(null);
+  const active = KIND_FILTERS.find((f) => f.id === filter)!;
+  const rows = "kinds" in active ? stream.filter((e) => (active.kinds as readonly string[]).includes(e.kind)) : stream;
+  const label = (id?: string) => nodes.find((n) => n.id === id)?.data.label;
+
+  useEffect(() => {
+    if (follow && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
+  }, [rows.length, stream, follow]);
+
+  return (
+    <div className="flex h-full flex-col">
+      <div className="flex items-center gap-1 border-b border-line px-3 py-1.5">
+        {KIND_FILTERS.map((f) => (
+          <button
+            key={f.id}
+            onClick={() => setFilter(f.id)}
+            className={cn("rounded-md px-2 py-0.5 text-[12px]", filter === f.id ? "bg-hover text-fg" : "text-muted hover:text-fg")}
+          >
+            {f.label}
+          </button>
+        ))}
+        <div className="flex-1" />
+        <label className="flex items-center gap-1.5 text-[11.5px] text-muted">
+          <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} className="accent-[var(--accent)]" /> Follow
+        </label>
+      </div>
+      <div
+        ref={scroller}
+        className="min-h-0 flex-1 overflow-y-auto font-mono text-[11.5px]"
+        onWheel={(e) => {
+          if (e.deltaY < 0) setFollow(false);
+        }}
+      >
+        {rows.length === 0 ? (
+          <p className="p-6 text-center font-sans text-[12.5px] text-muted">Run the workflow to watch every event stream in: text and reasoning deltas, tool calls as they are written, tool results, token usage and each step.</p>
+        ) : (
+          <table className="w-full border-collapse">
+            <tbody>
+              {rows.map((e) => (
+                <tr key={e.seq} className="border-b border-line/60 align-top hover:bg-subtle/60">
+                  <td className="w-16 py-1 pr-2 pl-3 text-right whitespace-nowrap text-faint">+{((e.at - startedAt) / 1000).toFixed(2)}s</td>
+                  <td className="w-32 py-1 pr-2 whitespace-nowrap">
+                    <span className={cn(e.kind === "fatal" || e.kind === "node_error" ? "text-err" : e.kind === "token" ? "text-fg" : "text-muted")}>{KIND_LABEL[e.kind]}</span>
+                  </td>
+                  <td className="w-44 max-w-44 truncate py-1 pr-2 whitespace-nowrap">
+                    {e.nodeId ? (
+                      <button onClick={() => onFocusNode(e.nodeId!)} className="text-muted hover:text-fg">
+                        {label(e.nodeId) ?? e.nodeId}
+                      </button>
+                    ) : null}
+                    {e.source && <span className="text-faint"> › {e.source}</span>}
+                  </td>
+                  <td className="py-1 pr-3 break-words whitespace-pre-wrap text-fg/90">
+                    {["tool_args", "tool_start", "tool_end", "step", "log"].includes(e.kind) && <span className="text-muted">{e.title} </span>}
+                    <span className={cn(e.kind === "reasoning" && "text-muted italic")}>{e.text.length > 2000 ? `${e.text.slice(0, 2000)}…` : e.text}</span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
     </div>
   );
 }

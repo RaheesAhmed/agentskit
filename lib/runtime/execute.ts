@@ -334,11 +334,14 @@ class RunContext {
           const tools = await this.toolsFor(node);
           const bound = tools.length && model.bindTools ? model.bindTools(tools) : model;
           let full: AIMessageChunk | undefined;
+          const argCalls = new Map<number, { id: string; name: string }>();
           for await (const chunk of await bound.stream(asLc(msgs), this.lc)) {
             full = full ? full.concat(chunk as AIMessageChunk) : (chunk as AIMessageChunk);
             const t = chunk.text;
             if (t) this.emit({ type: "token", nodeId: id, text: t });
+            this.emitChunkExtras(id, chunk as AIMessageChunk, argCalls);
           }
+          this.emitUsage(id, full);
           const text = full?.text ?? "";
           const calls = (full?.tool_calls ?? []).map((c) => ({ id: c.id ?? uid("call"), name: c.name, args: (c.args ?? {}) as Record<string, unknown> }));
           const reply: RunMessage = { role: "assistant", content: text, ...(calls.length ? { tool_calls: calls } : {}) };
@@ -421,6 +424,7 @@ class RunContext {
           const model = await this.modelFor(node);
           // Stream the synthesis token by token.
           let text = "";
+          let synthFull: AIMessageChunk | undefined;
           for await (const chunk of await model.stream(
             asLc([
               { role: "system", content: cfg(node, "synthesisPrompt", "") },
@@ -434,7 +438,10 @@ class RunContext {
               text += t;
               this.emit({ type: "token", nodeId: id, text: t });
             }
+            this.emitChunkExtras(id, chunk as AIMessageChunk, new Map());
+            synthFull = synthFull ? synthFull.concat(chunk as AIMessageChunk) : (chunk as AIMessageChunk);
           }
+          this.emitUsage(id, synthFull);
           done(text, `${members.length} agents, ${sequential ? "sequential" : "parallel"}`);
           return { nodeId: id, next: follow(), messages: [{ role: "assistant", content: text }] };
         }
@@ -839,6 +846,27 @@ class RunContext {
     return wrapped;
   }
 
+  /** Reasoning and tool-call argument deltas from a raw model chunk. */
+  private emitChunkExtras(nodeId: string, chunk: AIMessageChunk, calls: Map<number, { id: string; name: string }>) {
+    if (Array.isArray(chunk.content)) {
+      for (const block of chunk.content as { type?: string; reasoning?: string; thinking?: string }[]) {
+        const text = block?.type === "reasoning" ? block.reasoning : block?.type === "thinking" ? block.thinking : undefined;
+        if (text) this.emit({ type: "reasoning", nodeId, text });
+      }
+    }
+    for (const c of chunk.tool_call_chunks ?? []) {
+      const index = c.index ?? 0;
+      if (c.id || c.name) calls.set(index, { id: c.id ?? `${nodeId}-${index}`, name: c.name ?? calls.get(index)?.name ?? "tool" });
+      const call = calls.get(index);
+      if (call && c.args) this.emit({ type: "tool_args", nodeId, callId: call.id, name: call.name, delta: c.args });
+    }
+  }
+
+  private emitUsage(nodeId: string, full?: AIMessageChunk) {
+    const u = full?.usage_metadata;
+    if (u) this.emit({ type: "usage", nodeId, input: u.input_tokens ?? 0, output: u.output_tokens ?? 0, total: u.total_tokens ?? 0 });
+  }
+
   async runAgent(node: WorkflowNode, input: RunMessage[], reportTo: string): Promise<string> {
     const agent = await this.buildAgent(node);
     // Sub-agents with memory see their earlier delegations from this run.
@@ -848,11 +876,17 @@ class RunContext {
     const messages = asLc([...prior, ...input]) as unknown as RunMessage[];
     const recursion = node.type === "agent.react" ? Number(cfg(node, "maxIterations", 12)) * 2 + 1 : 50;
     // Sub-agents stream into their parent's node, labelled with their name.
-    const source = node.id === reportTo ? undefined : String(cfg(node, "name", node.data.label));
+    const own = node.id === reportTo ? undefined : String(cfg(node, "name", node.data.label));
+    const src = (inner?: string) => (inner ? (own ? `${own} › ${inner}` : inner) : own);
     return streamAgent(agent as unknown as StreamableAgent, messages, { recursionLimit: recursion, ...this.lc }, {
-      onToken: (text) => this.emit({ type: "token", nodeId: reportTo, text, source }),
-      onToolStart: (c) => this.emit({ type: "tool_start", nodeId: reportTo, callId: c.id, name: c.name, args: c.args.slice(0, 5000), source }),
-      onToolEnd: (r) => this.emit({ type: "tool_end", nodeId: reportTo, callId: r.id, name: r.name, output: r.output, error: r.error, source }),
+      onToken: (text, a) => this.emit({ type: "token", nodeId: reportTo, text, source: src(a) }),
+      onReasoning: (text, a) => this.emit({ type: "reasoning", nodeId: reportTo, text, source: src(a) }),
+      onToolArgs: (c, a) => this.emit({ type: "tool_args", nodeId: reportTo, callId: c.id, name: c.name, delta: c.delta, source: src(a) }),
+      onToolStart: (c, a) => this.emit({ type: "tool_start", nodeId: reportTo, callId: c.id, name: c.name, args: c.args.slice(0, 5000), source: src(a) }),
+      onToolEnd: (r, a) => this.emit({ type: "tool_end", nodeId: reportTo, callId: r.id, name: r.name, output: r.output, error: r.error, source: src(a) }),
+      onUsage: (u, a) => this.emit({ type: "usage", nodeId: reportTo, ...u, source: src(a) }),
+      onStep: (s, a) => this.emit({ type: "step", nodeId: reportTo, name: s.name, status: s.status, source: src(a) }),
+      onCustom: (data, a) => this.emit({ type: "custom", nodeId: reportTo, data, source: src(a) }),
       onStructured: (value) => {
         // Structured fields become workflow variables, like the exported graph.
         for (const [k, val] of Object.entries(value)) this.vars[toIdent(k)] = val;

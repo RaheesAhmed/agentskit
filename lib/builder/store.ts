@@ -23,9 +23,31 @@ export interface ToolActivity {
   name: string;
   args: string;
   source?: string;
-  status: "running" | "done" | "error";
+  /** writing: the model is still streaming the arguments */
+  status: "writing" | "running" | "done" | "error";
   output?: string;
 }
+
+export interface TokenUsage {
+  input: number;
+  output: number;
+  total: number;
+  /** Number of model calls */
+  calls: number;
+}
+
+/** One row of the live event stream (consecutive deltas are merged). */
+export interface StreamEntry {
+  seq: number;
+  at: number;
+  nodeId?: string;
+  kind: "token" | "reasoning" | "tool_args" | "tool_start" | "tool_end" | "usage" | "step" | "custom" | "node_start" | "node_end" | "node_error" | "log" | "interrupt" | "done" | "fatal";
+  source?: string;
+  title: string;
+  text: string;
+}
+
+const MAX_STREAM = 4000;
 
 export interface NodeRun {
   status: NodeRunStatus;
@@ -39,6 +61,14 @@ export interface NodeRun {
   live?: string;
   /** Tool calls made by this node (and its sub-agents) */
   tools?: ToolActivity[];
+  /** Model reasoning streamed so far */
+  reasoning?: string;
+  /** Token usage across this node's model calls */
+  usage?: TokenUsage;
+  /** Internal step currently running (e.g. model_request, tools) */
+  step?: string;
+  /** Live text of each sub-agent, by name */
+  agents?: Record<string, string>;
 }
 
 interface Snapshot {
@@ -77,6 +107,9 @@ interface BuilderState {
   lastCoalesceAt: number;
   runs: Record<string, NodeRun>;
   runEvents: RunEvent[];
+  /** Live event stream (Event Streaming v3), deltas merged per row */
+  stream: StreamEntry[];
+  runStartedAt: number;
   activeEdges: string[];
   highlight: string | null;
   picker: PickerRequest | null;
@@ -204,6 +237,8 @@ export const useBuilder = create<BuilderState>((set, get) => ({
   lastCoalesceAt: 0,
   runs: {},
   runEvents: [],
+  stream: [],
+  runStartedAt: 0,
   activeEdges: [],
   highlight: null,
   picker: null,
@@ -221,6 +256,7 @@ export const useBuilder = create<BuilderState>((set, get) => ({
       revision: 0,
       runs: {},
       runEvents: [],
+      stream: [],
       activeEdges: [],
     }),
 
@@ -397,7 +433,7 @@ export const useBuilder = create<BuilderState>((set, get) => ({
 
   setHighlight: (id) => set({ highlight: id }),
 
-  resetRun: () => set({ runs: {}, runEvents: [], activeEdges: [] }),
+  resetRun: () => set({ runs: {}, runEvents: [], stream: [], runStartedAt: Date.now(), activeEdges: [] }),
 
   applyRunEvent: (e) => get().applyRunEvents([e]),
 
@@ -408,15 +444,36 @@ export const useBuilder = create<BuilderState>((set, get) => ({
       let activeEdges = s.activeEdges;
       const logged: RunEvent[] = [];
       const touch = (id: string) => (runs[id] = { ...(runs[id] ?? { status: "running" }) });
+      let stream = s.stream;
+      let copied = false;
+      const row = (e: RunEvent, kind: StreamEntry["kind"], title: string, text: string, merge = false) => {
+        if (!copied) {
+          stream = stream.slice(stream.length >= MAX_STREAM ? stream.length - MAX_STREAM + 1 : 0);
+          copied = true;
+        }
+        const nodeId = "nodeId" in e ? e.nodeId : undefined;
+        const source = "source" in e ? e.source : undefined;
+        const last = stream[stream.length - 1];
+        if (merge && last && last.kind === kind && last.nodeId === nodeId && last.source === source && last.title === title) {
+          stream[stream.length - 1] = { ...last, text: last.text + text };
+          return;
+        }
+        stream.push({ seq: (last?.seq ?? 0) + 1, at: Date.now(), nodeId, kind, source, title, text });
+      };
+      const updateTool = (r: NodeRun, callId: string, patch: (t: ToolActivity) => ToolActivity) => {
+        r.tools = (r.tools ?? []).map((t) => (t.callId === callId ? patch(t) : t));
+      };
       for (const e of batch) {
         switch (e.type) {
           case "node_start":
+            row(e, "node_start", e.label, e.input ? e.input.slice(0, 300) : "");
             runs[e.nodeId] = { status: "running", input: e.input };
             activeEdges = s.edges.filter((ed) => ed.target === e.nodeId && ed.targetHandle === "in" && runs[ed.source]?.status === "success").map((ed) => ed.id);
             break;
           case "node_end": {
             const prev = runs[e.nodeId];
-            runs[e.nodeId] = { status: "success", input: prev?.input, output: e.output ?? prev?.live, detail: e.detail, durationMs: e.durationMs, tools: prev?.tools };
+            row(e, "node_end", s.nodes.find((n) => n.id === e.nodeId)?.data.label ?? "step", e.detail ?? (e.output ?? "").slice(0, 300));
+            runs[e.nodeId] = { ...prev, status: "success", output: e.output ?? prev?.live, detail: e.detail, durationMs: e.durationMs, step: undefined };
             break;
           }
           case "node_skip":
@@ -424,39 +481,83 @@ export const useBuilder = create<BuilderState>((set, get) => ({
             break;
           case "node_error": {
             const prev = runs[e.nodeId];
-            runs[e.nodeId] = { status: "error", input: prev?.input, error: e.message, live: prev?.live, tools: prev?.tools };
+            row(e, "node_error", s.nodes.find((n) => n.id === e.nodeId)?.data.label ?? "step", e.message);
+            runs[e.nodeId] = { ...prev, status: "error", error: e.message, step: undefined };
             break;
           }
           case "interrupt":
-            runs[e.nodeId] = { status: "waiting", detail: e.question };
+            row(e, "interrupt", "interrupt", e.question);
+            runs[e.nodeId] = { ...runs[e.nodeId], status: "waiting", detail: e.question };
             break;
           case "token": {
             const r = touch(e.nodeId);
-            // Sub-agent output is shown with its tool call, not as the node's answer.
-            if (!e.source) r.live = (r.live ?? "") + e.text;
-            continue; // tokens are not kept in the log
+            // Sub-agent output is shown under its own name, not as the node's answer.
+            if (e.source) r.agents = { ...r.agents, [e.source]: (r.agents?.[e.source] ?? "") + e.text };
+            else r.live = (r.live ?? "") + e.text;
+            row(e, "token", "text", e.text, true);
+            continue; // tokens are not kept in the execution log
+          }
+          case "reasoning": {
+            const r = touch(e.nodeId);
+            if (!e.source) r.reasoning = (r.reasoning ?? "") + e.text;
+            row(e, "reasoning", "reasoning", e.text, true);
+            continue;
+          }
+          case "tool_args": {
+            const r = touch(e.nodeId);
+            if (r.tools?.some((t) => t.callId === e.callId)) updateTool(r, e.callId, (t) => (t.status === "writing" ? { ...t, args: t.args + e.delta } : t));
+            else r.tools = [...(r.tools ?? []), { callId: e.callId, name: e.name, args: e.delta, source: e.source, status: "writing" }];
+            row(e, "tool_args", e.name, e.delta, true);
+            continue;
           }
           case "tool_start": {
             const r = touch(e.nodeId);
-            r.tools = [...(r.tools ?? []), { callId: e.callId, name: e.name, args: e.args, source: e.source, status: "running" }];
+            if (r.tools?.some((t) => t.callId === e.callId)) updateTool(r, e.callId, (t) => ({ ...t, args: e.args, status: "running" }));
+            else r.tools = [...(r.tools ?? []), { callId: e.callId, name: e.name, args: e.args, source: e.source, status: "running" }];
             // A new model turn starts after tools run; keep only the latest text.
-            if (!e.source) r.live = "";
+            if (!e.source) {
+              r.live = "";
+              r.reasoning = "";
+            }
+            row(e, "tool_start", e.name, e.args);
             break;
           }
           case "tool_end": {
             const r = touch(e.nodeId);
-            r.tools = (r.tools ?? []).map((t) => (t.callId === e.callId && t.status === "running" ? { ...t, status: e.error ? "error" : "done", output: e.output } : t));
+            updateTool(r, e.callId, (t) => (t.status === "running" || t.status === "writing" ? { ...t, status: e.error ? "error" : "done", output: e.output } : t));
+            row(e, "tool_end", e.name, e.output.slice(0, 500));
             break;
           }
+          case "usage": {
+            const r = touch(e.nodeId);
+            const u = r.usage ?? { input: 0, output: 0, total: 0, calls: 0 };
+            r.usage = { input: u.input + e.input, output: u.output + e.output, total: u.total + e.total, calls: u.calls + 1 };
+            row(e, "usage", "tokens", `${e.input} in · ${e.output} out · ${e.total} total`);
+            continue;
+          }
+          case "step": {
+            const r = touch(e.nodeId);
+            if (!e.source) r.step = e.status === "started" ? e.name : undefined;
+            row(e, "step", e.name, e.status);
+            continue;
+          }
+          case "custom": {
+            row(e, "custom", "custom", typeof e.data === "string" ? e.data : JSON.stringify(e.data));
+            break;
+          }
+          case "log":
+            row(e, "log", e.level, e.message);
+            break;
           case "done":
           case "fatal":
+            row(e, e.type, e.type, e.type === "done" ? e.output.slice(0, 300) : e.message);
             activeEdges = [];
             for (const [k, v] of Object.entries(runs)) if (v.status === "running") runs[k] = { ...v, status: "error", error: "Run stopped" };
             break;
         }
         logged.push(e);
       }
-      return { runs, runEvents: logged.length ? [...s.runEvents, ...logged] : s.runEvents, activeEdges };
+      return { runs, stream, runEvents: logged.length ? [...s.runEvents, ...logged] : s.runEvents, activeEdges };
     });
   },
 }));
