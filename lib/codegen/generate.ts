@@ -1367,7 +1367,7 @@ ${mcpServers.length ? 'import { mcp } from "./mcp.js";\n' : ""}
 //   GET  /health                 liveness probe
 //   POST /v1/invoke              run to completion, JSON response
 //   POST /v1/stream              Server-Sent Events: tokens, reasoning, tool calls, usage, result
-//   POST /v1/events              raw LangChain Event Streaming v3 protocol (SSE)${checkpointer ? "\n//   GET  /v1/threads/:id         conversation history of a thread" : ""}${canResume ? "\n//   POST /v1/resume              answer an approval and continue" : ""}
+//   POST /v1/events              raw LangGraph stream: every mode, including sub-agents (SSE)${checkpointer ? "\n//   GET  /v1/threads/:id         conversation history of a thread" : ""}${canResume ? "\n//   POST /v1/resume              answer an approval and continue" : ""}
 // Set API_KEY to require "Authorization: Bearer <API_KEY>" on /v1 routes.
 
 ${ts ? `type Msg = {
@@ -1381,15 +1381,10 @@ ${ts ? `type Msg = {
   _getType?: () => string;
 };
 type RunConfig = Record<string, unknown>;
-/** A run from streamEvents(..., { version: "v3" }): protocol events plus final output. */
-type EventRun = AsyncIterable<{ method: string; params: { namespace: string[]; node?: string; data: unknown } }> & {
-  output: Promise<Record<string, unknown>>;
-  interrupts: readonly { payload: unknown }[];
-};
 /** The parts of the compiled graph this server uses. */
 type Agent = {
   invoke(input: unknown, config?: RunConfig): Promise<Record<string, unknown>>;
-  streamEvents(input: unknown, config: RunConfig): Promise<unknown>;
+  stream(input: unknown, config?: RunConfig): Promise<AsyncIterable<unknown>>;
   getState(config: RunConfig): Promise<{ values: Record<string, unknown>; next: readonly string[] }>;
 };
 
@@ -1452,42 +1447,55 @@ app.post("/v1/stream", async (c) => {
     async (sse) => {
       const send = (event${T(": string")}, data${T(": unknown")}) => sse.writeSSE({ event, data: JSON.stringify(data) });
       await send("start", { thread_id: threadId });
-      // Event Streaming v3: typed protocol events for every channel.
-      const run = (await agent.streamEvents(inputFor(body), { ...configFor(threadId), version: "v3", signal: c.req.raw.signal }))${T(" as EventRun")};
-      const toolNames = new Map${T("<string, string>")}();
+      // Every stream mode a client needs; subgraphs: true includes sub-agents.
+      // (Uses .stream() rather than streamEvents v3 so stored messages keep the
+      // standard format strict providers such as Groq require.)
+      const stream = await agent.stream(inputFor(body), {
+        ...configFor(threadId),
+        streamMode: ["messages", "updates", "tools", "custom"],
+        subgraphs: true,
+        signal: c.req.raw.signal,
+      });
+      const subagents = new Map${T("<string, string>")}();
       let output = "";
-      for await (const ev of run) {
-        const data = (ev.params.data ?? {})${T(" as Record<string, any>")};
-        // Events from nested graphs (sub-agents) carry a deeper namespace.
-        const agentPath = ev.params.namespace.length > 1 ? ev.params.namespace.slice(1).map((s) => s.split(":")[0]).join("/") : undefined;
-        if (ev.method === "messages") {
-          if (data.event === "content-block-delta") {
-            const d = data.delta ?? {};
-            if (d.type === "text-delta") await send("token", { text: d.text, subagent: agentPath });
-            else if (d.type === "reasoning-delta") await send("reasoning", { text: d.reasoning, subagent: agentPath });
-            else if (d.type === "tool-call-delta") await send("tool_call_delta", { index: data.index, args: d.args, subagent: agentPath });
-          } else if (data.event === "content-block-finish" && data.content?.type === "text" && !agentPath) {
-            output = data.content.text ?? output;
-          } else if (data.event === "message-finish" && data.usage) {
-            await send("usage", { ...data.usage, subagent: agentPath });
+      let structured${T(": unknown")};
+      let interrupt${T(": unknown")};
+      for await (const chunk of stream) {
+        const [ns, mode, payload] = chunk${T(" as [string[], string, any]")};
+        const subagent = ns.length ? (subagents.get(ns[0]) ?? ns[0].split(":")[0]) : undefined;
+        if (mode === "messages") {
+          const [m] = payload${T(" as [Msg & { tool_call_chunks?: { id?: string; name?: string; args?: string; index?: number }[]; usage_metadata?: Record<string, number>; additional_kwargs?: Record<string, unknown> }]")};
+          if (typeOf(m) !== "ai" && typeOf(m) !== "AIMessageChunk") continue;
+          const text = textOf(m);
+          if (text) await send("token", { text, subagent });
+          const reasoning = m.additional_kwargs?.reasoning_content;
+          if (typeof reasoning === "string" && reasoning) await send("reasoning", { text: reasoning, subagent });
+          for (const tc of m.tool_call_chunks ?? []) await send("tool_call_delta", { index: tc.index, id: tc.id, name: tc.name, args: tc.args, subagent });
+          if (m.usage_metadata) await send("usage", { ...m.usage_metadata, subagent });
+        } else if (mode === "tools") {
+          if (payload.event === "on_tool_start") {
+            const args = typeof payload.input === "string" ? JSON.parse(payload.input || "{}") : payload.input;
+            if (payload.name === "task" && args?.subagent_type) subagents.set("tools:" + payload.toolCallId, args.subagent_type);
+            await send("tool_start", { id: payload.toolCallId, name: payload.name, input: args, subagent });
+          } else if (payload.event === "on_tool_end") {
+            await send("tool_end", { id: payload.toolCallId, name: payload.name, output: textOf(payload.output?.update?.messages?.at?.(-1) ?? payload.output).slice(0, 20_000), subagent });
+          } else if (payload.event === "on_tool_error") {
+            await send("tool_error", { id: payload.toolCallId, name: payload.name, error: String(payload.error?.message ?? payload.error), subagent });
           }
-        } else if (ev.method === "tools") {
-          if (data.event === "tool-started") {
-            toolNames.set(data.tool_call_id, data.tool_name);
-            await send("tool_start", { id: data.tool_call_id, name: data.tool_name, input: data.input, subagent: agentPath });
-          } else if (data.event === "tool-finished") {
-            await send("tool_end", { id: data.tool_call_id, name: toolNames.get(data.tool_call_id), output: textOf(data.output?.update?.messages?.at?.(-1) ?? data.output).slice(0, 20_000), subagent: agentPath });
-          } else if (data.event === "tool-error") {
-            await send("tool_error", { id: data.tool_call_id, name: toolNames.get(data.tool_call_id), error: data.message, subagent: agentPath });
+        } else if (mode === "custom") {
+          await send("custom", { data: payload, subagent });
+        } else if (mode === "updates" && !ns.length) {
+          for (const [key, update] of Object.entries(payload ?? {})) {
+            if (key === "__interrupt__") interrupt = (update${T(" as { value: unknown }[]")})[0]?.value;
+            const u = update${T(" as { messages?: Msg[]; structuredResponse?: unknown } | null")};
+            if (u?.structuredResponse) structured = u.structuredResponse;
+            for (const m of Array.isArray(u?.messages) ? u.messages : []) if (typeOf(m) === "ai" && !m.tool_calls?.length) output = textOf(m);
           }
-        } else if (ev.method === "custom") {
-          await send("custom", data);
         }
       }
-      if (run.interrupts?.length) await send("interrupt", { value: run.interrupts[0].payload });
-      const final = await run.output;
-      if (final?.structuredResponse) await send("structured", final.structuredResponse);
-      await send("done", { thread_id: threadId, output: output || textOf((final?.messages${T(" as Msg[] | undefined")})?.at(-1)) });
+      if (structured) await send("structured", structured);
+      if (interrupt !== undefined) await send("interrupt", { value: interrupt });
+      await send("done", { thread_id: threadId, output });
     },
     async (err, sse) => {
       console.error(err);
@@ -1496,20 +1504,27 @@ app.post("/v1/stream", async (c) => {
   );
 });
 
-// The raw LangChain Event Streaming v3 protocol (every channel: messages,
-// tools, lifecycle, updates, values, custom), as Server-Sent Events.
+// Raw LangGraph stream: every chunk of every mode (values, updates, messages,
+// tools, tasks, checkpoints, custom), including sub-agents, as SSE.
+// The event name is the stream mode; data is { namespace, data }.
 app.post("/v1/events", async (c) => {
   const parsed = ChatRequest.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid request." }, 400);
-  const threadId = parsed.data.thread_id ?? randomUUID();
-  const body = await agent.streamEvents(inputFor(parsed.data), {
-    ...configFor(threadId),
-    version: "v3",
-    encoding: "text/event-stream",
-    signal: c.req.raw.signal,
-  });
-  return new Response(body${T(" as ReadableStream<Uint8Array>")}, {
-    headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive", "X-Thread-Id": threadId },
+  const body = parsed.data;
+  const threadId = body.thread_id ?? randomUUID();
+  c.header("X-Thread-Id", threadId);
+  return streamSSE(c, async (sse) => {
+    const stream = await agent.stream(inputFor(body), {
+      ...configFor(threadId),
+      streamMode: ["values", "updates", "messages", "tools", "tasks", "checkpoints", "custom"],
+      subgraphs: true,
+      signal: c.req.raw.signal,
+    });
+    for await (const chunk of stream) {
+      const [namespace, mode, data] = chunk${T(" as [string[], string, unknown]")};
+      await sse.writeSSE({ event: mode, data: JSON.stringify({ namespace, data }) });
+    }
+    await sse.writeSSE({ event: "end", data: JSON.stringify({ thread_id: threadId }) });
   });
 });
 ${checkpointer ? `
@@ -1825,8 +1840,8 @@ ${extra.voice ? "\n### Voice\n\n```bash\nnpm run voice\n```\n\nOpens a push-to-t
 | --- | --- |
 | \`GET /health\` | Liveness probe |
 | \`POST /v1/invoke\` | Runs the agent and returns \`{ thread_id, output, structured?, interrupt? }\` |
-| \`POST /v1/stream\` | Server-Sent Events built on Event Streaming v3: \`token\`, \`reasoning\`, \`tool_call_delta\`, \`tool_start\`, \`tool_end\`, \`usage\`, \`structured\`, \`interrupt\`, \`done\` (sub-agent events carry \`subagent\`) |
-| \`POST /v1/events\` | The raw [Event Streaming v3](https://docs.langchain.com/oss/javascript/langchain/event-streaming) protocol: every channel (messages, tools, lifecycle, updates, values, custom) |
+| \`POST /v1/stream\` | Server-Sent Events: \`token\`, \`reasoning\`, \`tool_call_delta\`, \`tool_start\`, \`tool_end\`, \`usage\`, \`structured\`, \`interrupt\`, \`done\` (sub-agent events carry \`subagent\`) |
+| \`POST /v1/events\` | The raw [LangGraph stream](https://docs.langchain.com/oss/javascript/langgraph/streaming): every mode (values, updates, messages, tools, tasks, checkpoints, custom) with sub-agents; event = mode, data = \`{ namespace, data }\` |
 | \`GET /v1/threads/:id\` | Conversation history (when the workflow has checkpoint memory) |
 | \`POST /v1/resume\` | Answers an approval and continues (when the workflow has approvals) |
 
