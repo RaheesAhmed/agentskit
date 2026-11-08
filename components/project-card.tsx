@@ -28,7 +28,7 @@ export function ProjectCard({ project }: { project: Project }) {
   const modelName = model ? String(model.data.config.model || model.data.label) : null;
 
   return (
-    <div className="group press relative flex flex-col overflow-hidden rounded-xl border border-line bg-panel hover:border-line-strong focus-within:border-line-strong">
+    <div className="group relative flex flex-col overflow-hidden rounded-xl border border-line bg-panel transition-colors hover:border-line-strong focus-within:border-line-strong">
       {/* The whole card opens the builder; the menu sits above this link. */}
       <Link href={`/builder/${project.id}`} className="absolute inset-0 z-0 rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" aria-label={`Open ${project.name}`} />
       <div className="dot-grid pointer-events-none h-28 border-b border-line bg-canvas">
@@ -92,7 +92,7 @@ export function ProjectCard({ project }: { project: Project }) {
       <Dialog
         open={renaming}
         onClose={() => setRenaming(false)}
-        title="Rename project"
+        title="Rename agent"
         footer={
           <>
             <Button variant="ghost" onClick={() => setRenaming(false)}>
@@ -117,7 +117,7 @@ export function ProjectCard({ project }: { project: Project }) {
             setRenaming(false);
           }}
         >
-          <Input value={name} onChange={(e) => setName(e.target.value)} aria-label="Project name" />
+          <Input value={name} onChange={(e) => setName(e.target.value)} aria-label="Agent name" />
         </form>
       </Dialog>
       <ConfirmDialog
@@ -128,7 +128,7 @@ export function ProjectCard({ project }: { project: Project }) {
           toast("Project deleted", { tone: "info" });
         }}
         title={`Delete “${project.name}”?`}
-        description="This removes the project from this browser. It can't be undone."
+        description="This removes the agent from this browser. It can't be undone."
       />
     </div>
   );
