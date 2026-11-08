@@ -1,18 +1,14 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono, Source_Serif_4 } from "next/font/google";
+import { Instrument_Sans, Geist_Mono } from "next/font/google";
 import "@xyflow/react/dist/style.css";
 import "./globals.css";
 import { Toaster } from "@/components/ui/toast";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+// One typeface for the whole product; its narrow widths give headings presence.
+const sans = Instrument_Sans({
+  variable: "--font-sans-family",
   subsets: ["latin"],
-});
-
-const display = Source_Serif_4({
-  variable: "--font-display",
-  subsets: ["latin"],
-  weight: ["400", "500"],
+  axes: ["wdth"],
 });
 
 const geistMono = Geist_Mono({
@@ -33,7 +29,7 @@ export const viewport = { themeColor: "#1b1a18", colorScheme: "dark" };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className={`${geistSans.variable} ${geistMono.variable} ${display.variable} h-full antialiased`} data-theme="dark">
+    <html lang="en" className={`${sans.variable} ${geistMono.variable} h-full antialiased`} data-theme="dark">
       <body className="min-h-full bg-bg text-fg">
         {children}
         <Toaster />

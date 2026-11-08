@@ -113,7 +113,7 @@ export function Menu({
             onKeyDown={onKeyDown}
             autoFocus
             style={{ top: pos?.top ?? -9999, left: pos?.left ?? -9999, maxHeight: pos?.maxHeight }}
-            className="animate-in fixed z-[90] min-w-[208px] overflow-y-auto rounded-xl border border-line bg-panel p-1 shadow-pop outline-none"
+            className="animate-pop fixed z-[90] min-w-[208px] overflow-y-auto rounded-xl border border-line bg-panel p-1 shadow-pop outline-none"
           >
             {items.map((it, i) =>
               it === "sep" ? (

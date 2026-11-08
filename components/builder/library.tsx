@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Bot, Workflow as WorkflowIcon, SlidersHorizontal, Cpu, Database, Wrench, Server, Library, GitBranch, Puzzle, Search, X, ChevronsLeft, type LucideIcon } from "lucide-react";
 import { CATEGORIES, COMPONENTS } from "@/lib/workflow/registry";
 import type { CategoryId, ComponentDef } from "@/lib/workflow/types";
-import { NodeIcon } from "../ui/node-icon";
+import { ComponentMark } from "../ui/component-mark";
 import { cn } from "@/lib/utils";
 
 export const DND_TYPE = "application/x-agentskit-component";
@@ -139,9 +139,8 @@ export function ComponentLibrary({ onAdd, open, onOpenChange }: { onAdd: (type: 
             {items.length === 0 && <p className="px-3 py-8 text-center text-[12px] text-muted">No components match “{q}”.</p>}
             {groups.map(([group, list]) => (
               <div key={group || "_"} className="mb-1.5">
-                {group && <div className="px-2 pt-2 pb-1 text-[10.5px] font-semibold tracking-wide text-faint uppercase">{group}</div>}
+                {group && <div className="px-2 pt-2 pb-1 text-[12px] font-medium text-faint">{group}</div>}
                 {list.map((d) => {
-                  const color = CATEGORIES.find((c) => c.id === d.category)?.color;
                   return (
                     <button
                       key={d.type}
@@ -156,16 +155,14 @@ export function ComponentLibrary({ onAdd, open, onOpenChange }: { onAdd: (type: 
                       onFocus={() => setHover(d)}
                       onBlur={() => setHover(null)}
                       className={cn(
-                        "flex w-full cursor-grab items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-hover active:cursor-grabbing",
+                        "press flex w-full cursor-grab items-center gap-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-hover active:cursor-grabbing",
                         d.availability === "planned" && "opacity-55",
                       )}
                     >
-                      <span className="grid size-7 shrink-0 place-items-center rounded-md border border-line bg-subtle" style={{ color }}>
-                        <NodeIcon name={d.icon} className="size-3.5" />
-                      </span>
+                      <ComponentMark def={d} size="sm" />
                       <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">{d.label}</span>
                       {d.availability !== "ready" && (
-                        <span className="shrink-0 rounded px-1 text-[9px] font-semibold tracking-wide text-faint uppercase ring-1 ring-line">{d.availability === "planned" ? "soon" : "export"}</span>
+                        <span className="shrink-0 rounded px-1.5 text-[10.5px] font-medium text-faint ring-1 ring-line">{d.availability === "planned" ? "soon" : "export"}</span>
                       )}
                     </button>
                   );

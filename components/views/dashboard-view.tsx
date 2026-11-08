@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useMemo } from "react";
 import { useRouter } from "next/navigation";
 import {
-  Activity as ActivityIcon, ArrowRight, Check, CircleAlert, CircleCheck, Code2, FlaskConical, LayoutTemplate, Plus, Sparkles, Boxes, Clock, XCircle, Bot, type LucideIcon,
+  Activity as ActivityIcon, ArrowRight, Check, Cpu, CircleAlert, CircleCheck, Code2, FlaskConical, LayoutTemplate, Plus, Sparkles, Boxes, Clock, XCircle, Bot, type LucideIcon,
 } from "lucide-react";
 import { Button, buttonClass } from "../ui/button";
 import { useProjects, createProject } from "@/lib/store/projects";
@@ -15,6 +15,7 @@ import { getComponent } from "@/lib/workflow/registry";
 import { validateWorkflow } from "@/lib/workflow/validate";
 import type { Project } from "@/lib/workflow/types";
 import { WorkflowThumbnail } from "../workflow-thumbnail";
+import { agentKind } from "../project-card";
 import { PageHeader } from "../app-shell";
 import { cn, timeAgo } from "@/lib/utils";
 
@@ -88,7 +89,7 @@ export function DashboardView() {
             {doneCount < steps.length && (
               <section className="surface rounded-xl p-5">
                 <div className="flex items-center justify-between">
-                  <h2 className="text-[14px] font-semibold">Getting started</h2>
+                  <h2 className="text-[15px] font-semibold tracking-[-0.01em]">Getting started</h2>
                   <span className="text-[12px] text-muted tabular-nums">
                     {doneCount}/{steps.length}
                   </span>
@@ -109,7 +110,7 @@ export function DashboardView() {
 
             <section className="surface rounded-xl p-5">
               <div className="flex items-center justify-between">
-                <h2 className="text-[14px] font-semibold">Recent test runs</h2>
+                <h2 className="text-[15px] font-semibold tracking-[-0.01em]">Recent test runs</h2>
                 <Link href="/history" className="text-[12px] text-muted hover:text-fg">
                   History
                 </Link>
@@ -141,7 +142,7 @@ export function DashboardView() {
 
       <section>
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-[15px] font-semibold">Start from a template</h2>
+          <h2 className="t-section">Start from a template</h2>
           <Link href="/templates" className="inline-flex items-center gap-1 text-[13px] text-muted hover:text-fg">
             All templates <ArrowRight className="size-3.5" />
           </Link>
@@ -179,7 +180,6 @@ function Health({ project }: { project: Project }) {
 
 function ContinueCard({ project, run }: { project: Project; run?: Activity }) {
   const models = project.workflow.nodes.filter((n) => n.type.startsWith("model.")).map((n) => String(n.data.config.model ?? n.data.label));
-  const agents = project.workflow.nodes.filter((n) => n.type.startsWith("agent.")).length;
   return (
     <section className="overflow-hidden surface rounded-xl">
       <div className="grid sm:grid-cols-[1.1fr_1fr]">
@@ -187,8 +187,9 @@ function ContinueCard({ project, run }: { project: Project; run?: Activity }) {
           <WorkflowThumbnail workflow={project.workflow} className="h-full w-full" />
         </Link>
         <div className="flex flex-col p-5">
-          <p className="text-[11.5px] font-semibold tracking-wide text-faint uppercase">Continue editing</p>
-          <h2 className="mt-1.5 text-[17px] leading-snug font-semibold">{project.name}</h2>
+          <p className="text-[12px] font-medium text-faint">Continue editing</p>
+          <h2 className="t-section mt-1.5">{project.name}</h2>
+          <p className="mt-0.5 text-[12px] text-faint">{agentKind(project)}</p>
           <p className="mt-1 line-clamp-2 text-[13px] text-muted">{project.description || "No description yet."}</p>
           <dl className="mt-4 space-y-1.5 text-[12.5px]">
             <div className="flex items-center gap-2">
@@ -198,9 +199,13 @@ function ContinueCard({ project, run }: { project: Project; run?: Activity }) {
               </dd>
             </div>
             <div className="flex items-center gap-2 text-muted">
-              <Boxes className="size-3.5" /> {project.workflow.nodes.length} components · {agents} agent{agents === 1 ? "" : "s"}
-              {models.length > 0 && <span className="truncate">· {models[0]}</span>}
+              <Boxes className="size-3.5" /> {project.workflow.nodes.length} components
             </div>
+            {models.length > 0 && (
+              <div className="flex items-center gap-2 text-muted">
+                <Cpu className="size-3.5" /> <span className="truncate">{models.join(", ")}</span>
+              </div>
+            )}
             <div className="flex items-center gap-2 text-muted" suppressHydrationWarning>
               <FlaskConical className="size-3.5" />
               {run ? `Last test ${run.status === "success" ? "passed" : run.status === "error" ? "failed" : "stopped"} ${timeAgo(run.at)}` : "Not tested yet"}
@@ -208,7 +213,7 @@ function ContinueCard({ project, run }: { project: Project; run?: Activity }) {
           </dl>
           <div className="mt-auto flex gap-2 pt-5">
             <Link href={`/builder/${project.id}`} className={buttonClass("primary", "md")}>
-              Open builder <ArrowRight />
+              Open builder
             </Link>
           </div>
         </div>
@@ -221,7 +226,7 @@ function AgentList({ projects, history, total }: { projects: Project[]; history:
   return (
     <section className="surface rounded-xl">
       <div className="flex items-center justify-between px-5 pt-4 pb-2">
-        <h2 className="text-[14px] font-semibold">Your agents</h2>
+        <h2 className="text-[15px] font-semibold tracking-[-0.01em]">Your agents</h2>
         <Link href="/agents" className="inline-flex items-center gap-1 text-[12.5px] text-muted hover:text-fg">
           All {total} <ArrowRight className="size-3.5" />
         </Link>
@@ -238,7 +243,7 @@ function AgentList({ projects, history, total }: { projects: Project[]; history:
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[13.5px] font-medium">{p.name}</span>
                   <span className="block truncate text-[12px] text-muted" suppressHydrationWarning>
-                    {p.workflow.nodes.length} components · edited {timeAgo(p.updatedAt)}
+                    {agentKind(p)}, edited {timeAgo(p.updatedAt)}
                   </span>
                 </span>
                 <span className="hidden sm:block">
