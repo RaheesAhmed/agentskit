@@ -246,8 +246,9 @@ class RunContext {
   ): Promise<{ nodeId: string; next: string[]; messages?: RunMessage[]; vars?: Record<string, unknown>; interrupt?: { question: string; content: string } }> {
     const node = this.g.node(id)!;
     const t0 = Date.now();
-    this.emit({ type: "node_start", nodeId: id, label: node.data.label, at: t0 });
     const lastText = snapshot.at(-1)?.content ?? "";
+    // What this step receives, so each step can be inspected after the run.
+    this.emit({ type: "node_start", nodeId: id, label: node.data.label, at: t0, input: lastText.slice(0, 20_000) });
     const render = (template: string) => renderTemplate(template, { input: this.req.input ?? "", last: lastText, vars: this.vars });
     /** What a condition checks: a variable, or the latest message. */
     const subject = () => {
@@ -356,7 +357,7 @@ class RunContext {
           const calls = request?.tool_calls ?? [];
           const results = await Promise.all(
             calls.map(async (call) => {
-              this.emit({ type: "tool_start", nodeId: id, callId: call.id, name: call.name, args: JSON.stringify(call.args).slice(0, 500) });
+              this.emit({ type: "tool_start", nodeId: id, callId: call.id, name: call.name, args: JSON.stringify(call.args).slice(0, 5000) });
               const t = tools.find((x) => x.name === call.name);
               let content: string;
               let error = false;
@@ -368,7 +369,7 @@ class RunContext {
                 content = `Error: ${errorMessage(err)}`;
                 error = true;
               }
-              this.emit({ type: "tool_end", nodeId: id, callId: call.id, name: call.name, output: content.slice(0, 2000), error });
+              this.emit({ type: "tool_end", nodeId: id, callId: call.id, name: call.name, output: content.slice(0, 20_000), error });
               return { role: "tool", content, tool_call_id: call.id, name: call.name } as RunMessage;
             }),
           );
@@ -384,12 +385,12 @@ class RunContext {
             (cfg<{ key: string; value: string }[]>(node, "args", []) ?? []).filter((a) => a.key).map((a) => [toIdent(a.key), parseValue(render(a.value))]),
           );
           const callId = uid("call");
-          this.emit({ type: "tool_start", nodeId: id, callId, name: built.name, args: JSON.stringify(args).slice(0, 500) });
+          this.emit({ type: "tool_start", nodeId: id, callId, name: built.name, args: JSON.stringify(args).slice(0, 5000) });
           const out = await built.invoke(args as never, this.lc);
           const text = typeof out === "string" ? out : JSON.stringify(out);
-          this.emit({ type: "tool_end", nodeId: id, callId, name: built.name, output: text.slice(0, 2000), error: false });
+          this.emit({ type: "tool_end", nodeId: id, callId, name: built.name, output: text.slice(0, 20_000), error: false });
           const outVar = toIdent(cfg<string>(node, "outputVar", ""), "");
-          done(text.slice(0, 600));
+          done(text.slice(0, 20_000));
           return outVar ? { nodeId: id, next: follow(), vars: { [outVar]: text } } : { nodeId: id, next: follow(), messages: [{ role: "assistant", content: text }] };
         }
         case "graph.set": {
@@ -850,7 +851,7 @@ class RunContext {
     const source = node.id === reportTo ? undefined : String(cfg(node, "name", node.data.label));
     return streamAgent(agent as unknown as StreamableAgent, messages, { recursionLimit: recursion, ...this.lc }, {
       onToken: (text) => this.emit({ type: "token", nodeId: reportTo, text, source }),
-      onToolStart: (c) => this.emit({ type: "tool_start", nodeId: reportTo, callId: c.id, name: c.name, args: c.args.slice(0, 500), source }),
+      onToolStart: (c) => this.emit({ type: "tool_start", nodeId: reportTo, callId: c.id, name: c.name, args: c.args.slice(0, 5000), source }),
       onToolEnd: (r) => this.emit({ type: "tool_end", nodeId: reportTo, callId: r.id, name: r.name, output: r.output, error: r.error, source }),
       onStructured: (value) => {
         // Structured fields become workflow variables, like the exported graph.

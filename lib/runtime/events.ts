@@ -39,7 +39,7 @@ export interface RunRequest {
 
 export type RunEvent =
   | { type: "start"; at: number }
-  | { type: "node_start"; nodeId: string; label: string; at: number }
+  | { type: "node_start"; nodeId: string; label: string; at: number; input?: string }
   | { type: "node_end"; nodeId: string; output?: string; durationMs: number; detail?: string }
   | { type: "node_skip"; nodeId: string; reason: string }
   | { type: "node_error"; nodeId: string; message: string }

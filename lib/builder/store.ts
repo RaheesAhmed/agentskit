@@ -29,6 +29,8 @@ export interface ToolActivity {
 
 export interface NodeRun {
   status: NodeRunStatus;
+  /** What the step received (latest message) */
+  input?: string;
   output?: string;
   detail?: string;
   durationMs?: number;
@@ -409,12 +411,12 @@ export const useBuilder = create<BuilderState>((set, get) => ({
       for (const e of batch) {
         switch (e.type) {
           case "node_start":
-            runs[e.nodeId] = { status: "running" };
+            runs[e.nodeId] = { status: "running", input: e.input };
             activeEdges = s.edges.filter((ed) => ed.target === e.nodeId && ed.targetHandle === "in" && runs[ed.source]?.status === "success").map((ed) => ed.id);
             break;
           case "node_end": {
             const prev = runs[e.nodeId];
-            runs[e.nodeId] = { status: "success", output: e.output, detail: e.detail, durationMs: e.durationMs, tools: prev?.tools };
+            runs[e.nodeId] = { status: "success", input: prev?.input, output: e.output ?? prev?.live, detail: e.detail, durationMs: e.durationMs, tools: prev?.tools };
             break;
           }
           case "node_skip":
@@ -422,7 +424,7 @@ export const useBuilder = create<BuilderState>((set, get) => ({
             break;
           case "node_error": {
             const prev = runs[e.nodeId];
-            runs[e.nodeId] = { status: "error", error: e.message, live: prev?.live, tools: prev?.tools };
+            runs[e.nodeId] = { status: "error", input: prev?.input, error: e.message, live: prev?.live, tools: prev?.tools };
             break;
           }
           case "interrupt":
