@@ -27,10 +27,12 @@ export interface StreamHandlers {
   /** Data a tool or node sent with `config.writer` */
   onCustom?: (data: unknown, agent?: string) => void;
   onStructured?: (value: Record<string, unknown>) => void;
+  /** The agent paused for human approval (humanInTheLoopMiddleware / interruptOn) */
+  onInterrupt?: (value: unknown) => void;
 }
 
 export interface StreamableAgent {
-  stream: (input: { messages: unknown[] }, config: Record<string, unknown>) => Promise<AsyncIterable<unknown>>;
+  stream: (input: unknown, config: Record<string, unknown>) => Promise<AsyncIterable<unknown>>;
 }
 
 type Data = Record<string, unknown>;
@@ -77,9 +79,12 @@ const reasoningOf = (m: MsgLike) => {
 };
 const asJson = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v ?? {}));
 
-/** Runs the agent, forwarding stream events; resolves with the final answer text. */
-export async function streamAgent(agent: StreamableAgent, messages: unknown[], config: Record<string, unknown>, h: StreamHandlers): Promise<string> {
-  const stream = await agent.stream({ messages }, { ...config, streamMode: ["messages", "updates", "tools", "custom", "tasks"], subgraphs: true });
+/**
+ * Runs the agent, forwarding stream events; resolves with the final answer text.
+ * `input` is `{ messages }`, or a `Command` when resuming after an approval.
+ */
+export async function streamAgent(agent: StreamableAgent, input: unknown, config: Record<string, unknown>, h: StreamHandlers): Promise<string> {
+  const stream = await agent.stream(input, { ...config, streamMode: ["messages", "updates", "tools", "custom", "tasks"], subgraphs: true });
 
   /** Sub-agents started by DeepAgents' `task` tool, keyed by that tool task's namespace segment. */
   const taskAgents = new Map<string, string>();
@@ -158,7 +163,12 @@ export async function streamAgent(agent: StreamableAgent, messages: unknown[], c
     }
 
     if (mode === "updates" && ns.length === 0) {
-      for (const update of Object.values((payload ?? {}) as Data)) {
+      for (const [key, update] of Object.entries((payload ?? {}) as Data)) {
+        if (key === "__interrupt__") {
+          const first = (update as { value?: unknown }[])[0];
+          if (first) h.onInterrupt?.(first.value);
+          continue;
+        }
         const u = update as { messages?: MsgLike[]; structuredResponse?: unknown } | null;
         if (u?.structuredResponse && typeof u.structuredResponse === "object") {
           structured = u.structuredResponse as Data;

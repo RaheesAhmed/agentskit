@@ -24,7 +24,7 @@ export interface ToolActivity {
   args: string;
   source?: string;
   /** writing: the model is still streaming the arguments */
-  status: "writing" | "running" | "done" | "error";
+  status: "writing" | "approval" | "running" | "done" | "error";
   output?: string;
 }
 
@@ -487,7 +487,13 @@ export const useBuilder = create<BuilderState>((set, get) => ({
           }
           case "interrupt":
             row(e, "interrupt", "interrupt", e.question);
-            runs[e.nodeId] = { ...runs[e.nodeId], status: "waiting", detail: e.question };
+            runs[e.nodeId] = {
+              ...runs[e.nodeId],
+              status: "waiting",
+              detail: e.question,
+              // Tool calls the model finished writing now wait for the reviewer.
+              tools: runs[e.nodeId]?.tools?.map((t) => (t.status === "writing" ? { ...t, status: "approval" } : t)),
+            };
             break;
           case "token": {
             const r = touch(e.nodeId);
@@ -551,6 +557,8 @@ export const useBuilder = create<BuilderState>((set, get) => ({
           case "done":
           case "fatal":
             row(e, e.type, e.type, e.type === "done" ? e.output.slice(0, 300) : e.message);
+            // Calls that were never executed (e.g. rejected) are not left spinning.
+            for (const [k, v] of Object.entries(runs)) if (v.tools?.some((t) => t.status === "writing" || t.status === "approval")) runs[k] = { ...v, tools: v.tools.map((t) => (t.status === "writing" || t.status === "approval" ? { ...t, status: "done", output: t.output ?? "Not executed" } : t)) };
             activeEdges = [];
             for (const [k, v] of Object.entries(runs)) if (v.status === "running") runs[k] = { ...v, status: "error", error: "Run stopped" };
             break;

@@ -312,7 +312,9 @@ function RunOutput({ run, toolCalls }: { run?: NodeRun; toolCalls: ToolActivity[
                   <ChevronRight className="size-3.5 text-faint transition-transform group-open:rotate-90" />
                   <span className="font-mono">{t.name}</span>
                   {t.source && <span className="text-[11px] text-faint">via {t.source}</span>}
-                  <span className={cn("ml-auto text-[11px]", t.status === "error" ? "text-err" : "text-faint")}>{t.status === "running" ? "running" : t.status === "error" ? "error" : "done"}</span>
+                  <span className={cn("ml-auto text-[11px]", t.status === "error" ? "text-err" : t.status === "approval" ? "text-warn" : "text-faint")}>
+                    {t.status === "running" ? "running" : t.status === "writing" ? "writing" : t.status === "approval" ? "needs approval" : t.status === "error" ? "error" : "done"}
+                  </span>
                 </summary>
                 <div className="space-y-2 border-t border-line px-3 py-2.5">
                   <Block label="Arguments" text={pretty(t.args)} mono />

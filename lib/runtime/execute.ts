@@ -26,6 +26,11 @@ import {
 import { ChatOpenAI } from "@langchain/openai";
 import type { MCPAdapter } from "@langchain/mcp-adapters";
 import { streamAgent, type StreamableAgent } from "./stream-agent";
+import { rateLimitMiddleware } from "./rate-limit";
+import { memoryTools } from "./memory-tools";
+import { Command, InMemoryStore, type MemorySaver } from "@langchain/langgraph";
+import { restoreSaver, serializeSaver } from "./checkpoint";
+import { humanInTheLoopMiddleware } from "langchain";
 import { OpenAIEmbeddings } from "@langchain/openai";
 import { MemoryVectorStore } from "@langchain/classic/vectorstores/memory";
 import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
@@ -156,9 +161,17 @@ class RunContext {
       this.vars = { ...this.vars, ...(r.vars ?? {}) };
       const node = this.g.node(r.nodeId);
       if (!node) throw new Error("The paused step no longer exists in this workflow.");
-      this.emit({ type: "node_start", nodeId: node.id, label: node.data.label, at: Date.now() });
-      this.emit({ type: "node_end", nodeId: node.id, durationMs: 0, output: r.decision === "approved" ? "Approved" : "Rejected", detail: "Decision from reviewer" });
-      frontier = [...r.frontier, ...this.g.next(node.id, r.decision).map((n) => n.id)];
+      if (r.agent) {
+        // An agent paused on a tool approval: restore its checkpoint and run it again with the decision.
+        this.saver = restoreSaver(r.agent.checkpoint);
+        this.pendingResume = { nodeId: node.id, decision: r.decision, threadId: r.agent.threadId, count: r.agent.count };
+        this.emit({ type: "log", level: "info", nodeId: node.id, message: `Reviewer ${r.decision} the tool call${r.agent.count === 1 ? "" : "s"}.` });
+        frontier = [node.id, ...r.frontier];
+      } else {
+        this.emit({ type: "node_start", nodeId: node.id, label: node.data.label, at: Date.now() });
+        this.emit({ type: "node_end", nodeId: node.id, durationMs: 0, output: r.decision === "approved" ? "Approved" : "Rejected", detail: "Decision from reviewer" });
+        frontier = [...r.frontier, ...this.g.next(node.id, r.decision).map((n) => n.id)];
+      }
     } else {
       this.messages = [...(this.req.history ?? []), { role: "user", content: this.req.input }];
       frontier = [input.id];
@@ -203,14 +216,21 @@ class RunContext {
           nodeId: interrupted.nodeId,
           question: interrupted.interrupt.question,
           content: interrupted.interrupt.content,
-          resume: { nodeId: interrupted.nodeId, messages: this.messages, iterations: this.iterations, vars: this.vars, frontier },
+          resume: {
+            nodeId: interrupted.nodeId,
+            messages: this.messages,
+            iterations: this.iterations,
+            vars: this.vars,
+            frontier,
+            ...(interrupted.agentPause && this.saver ? { agent: { checkpoint: serializeSaver(this.saver), threadId: interrupted.agentPause.threadId, count: interrupted.agentPause.count } } : {}),
+          },
         });
         return;
       }
     }
 
     const last = [...this.messages].reverse().find((m) => m.role === "assistant" && m.content);
-    this.emit({ type: "done", output: last?.content ?? "", messages: this.messages, durationMs: Date.now() - started, vars: Object.keys(this.vars).length ? this.vars : undefined });
+    this.emit({ type: "done", output: last?.content ?? "", messages: this.messages, durationMs: Date.now() - started, vars: Object.keys(this.vars).length ? this.vars : undefined, memory: await this.memorySnapshot() });
   }
 
   /** Nodes that wait for every parallel branch before running (mirrors the exporter). */
@@ -243,7 +263,14 @@ class RunContext {
   private async step(
     id: string,
     snapshot: RunMessage[],
-  ): Promise<{ nodeId: string; next: string[]; messages?: RunMessage[]; vars?: Record<string, unknown>; interrupt?: { question: string; content: string } }> {
+  ): Promise<{
+    nodeId: string;
+    next: string[];
+    messages?: RunMessage[];
+    vars?: Record<string, unknown>;
+    interrupt?: { question: string; content: string };
+    agentPause?: { threadId: string; count: number };
+  }> {
     const node = this.g.node(id)!;
     const t0 = Date.now();
     const lastText = snapshot.at(-1)?.content ?? "";
@@ -447,7 +474,23 @@ class RunContext {
         }
         default:
           if (isAgentType(node.type)) {
-            const text = await this.runAgent(node, snapshot, id);
+            let text: string;
+            try {
+              text = await this.runAgent(node, snapshot, id);
+            } catch (err) {
+              if (!(err instanceof AgentPause)) throw err;
+              const actions = err.actions;
+              done(undefined, "Waiting for approval");
+              return {
+                nodeId: id,
+                next: [],
+                interrupt: {
+                  question: actions.length === 1 ? `Approve the ${actions[0].name} tool call?` : `Approve ${actions.length} tool calls?`,
+                  content: actions.map((a) => `${a.name}(${JSON.stringify(a.args ?? {}, null, 2)})`).join("\n\n"),
+                },
+                agentPause: { threadId: err.threadId, count: actions.length },
+              };
+            }
             done(text);
             return { nodeId: id, next: follow(), messages: [{ role: "assistant", content: text, name: toIdent(cfg(node, "name", node.data.label)) }] };
           }
@@ -551,6 +594,36 @@ class RunContext {
       const only = s.type === "mcp.server" ? (cfg<string[]>(s, "toolFilter", []) ?? []) : [];
       out.push(...(await this.mcpToolsFrom(s, only)));
     }
+    const longTerm = this.g.slot(node.id, "memory").find((m) => m.type === "memory.longTerm");
+    if (longTerm) out.push(...(memoryTools(cfg(longTerm, "namespace", "memories") || "memories") as unknown as StructuredTool[]));
+    return out;
+  }
+
+  /** In-memory workspace for File System tools during a test run. */
+  private workspace = new Map<string, string>();
+  private workspaceNoted = false;
+
+  /** Long-term memory store, seeded from the browser and returned when the run ends. */
+  private memoryStore?: InMemoryStore;
+  private async memoryStoreFor(node: WorkflowNode) {
+    const uses = (n: WorkflowNode) => this.g.slot(n.id, "memory").some((m) => m.type === "memory.longTerm");
+    // A DeepAgent's sub-agents run inside it, so they share its store.
+    const subs = node.type === "agent.deep" ? this.g.slot(node.id, "agents") : [];
+    if (!uses(node) && !subs.some(uses)) return undefined;
+    if (!this.memoryStore) {
+      this.memoryStore = new InMemoryStore();
+      for (const item of (this.req.memory ?? []).slice(0, 2000)) await this.memoryStore.put(item.namespace, item.key, item.value);
+    }
+    return this.memoryStore;
+  }
+
+  /** Every item in the long-term memory store, to keep in the browser. */
+  async memorySnapshot() {
+    if (!this.memoryStore) return undefined;
+    const out: { namespace: string[]; key: string; value: Record<string, unknown> }[] = [];
+    for (const ns of await this.memoryStore.listNamespaces({ limit: 1000 })) {
+      for (const item of await this.memoryStore.search(ns, { limit: 1000 })) out.push({ namespace: item.namespace, key: item.key, value: item.value });
+    }
     return out;
   }
 
@@ -559,6 +632,72 @@ class RunContext {
     const description = cfg(t, "description", "");
     const ownerId = owner.id;
     switch (t.type) {
+      case "tool.files": {
+        // Test runs use a private in-memory workspace; exported code uses the real folder.
+        const files = this.workspace;
+        const clean = (p: string) => p.replace(/^\.?\/+/, "").replace(/\/+$/, "");
+        const list: StructuredTool[] = [
+          tool(async ({ file }: { file: string }) => files.get(clean(file)) ?? `File not found: ${file}`, {
+            name: "read_file",
+            description: "Read a text file from the workspace.",
+            schema: z.object({ file: z.string().describe("Relative path") }),
+          }) as unknown as StructuredTool,
+          tool(
+            async ({ dir }: { dir?: string }) => {
+              const prefix = dir ? `${clean(dir)}/` : "";
+              const names = new Set([...files.keys()].filter((f) => f.startsWith(prefix)).map((f) => (f.slice(prefix.length).includes("/") ? f.slice(prefix.length).split("/")[0] + "/" : f.slice(prefix.length))));
+              return [...names].join("\n") || "(empty)";
+            },
+            { name: "list_files", description: "List files in a workspace directory.", schema: z.object({ dir: z.string().optional() }) },
+          ) as unknown as StructuredTool,
+        ];
+        if (t.data.config.allowWrite !== false) {
+          list.push(
+            tool(
+              async ({ file, content }: { file: string; content: string }) => {
+                if (files.size >= 200 && !files.has(clean(file))) return "The test workspace is full (200 files).";
+                files.set(clean(file), content.slice(0, 200_000));
+                return `Wrote ${content.length} characters to ${file}`;
+              },
+              { name: "write_file", description: "Create or overwrite a text file in the workspace.", schema: z.object({ file: z.string(), content: z.string() }) },
+            ) as unknown as StructuredTool,
+          );
+        }
+        if (!this.workspaceNoted) {
+          this.workspaceNoted = true;
+          this.emit({ type: "log", level: "info", nodeId: ownerId, message: `${t.data.label}: test runs use a private in-memory workspace; exported code reads and writes ${cfg(t, "rootDir", "./workspace")}.` });
+        }
+        return list;
+      }
+      case "tool.database": {
+        const connEnv = cfg(t, "connectionEnv", "DATABASE_URL");
+        const conn = this.req.credentials[connEnv];
+        if (!conn) throw new Error(`${t.data.label} needs ${connEnv}.`);
+        await assertPublicDatabase(conn);
+        const readOnly = t.data.config.readOnly !== false;
+        const rowLimit = Number(cfg(t, "rowLimit", 100)) || 100;
+        const { Client } = await import("pg");
+        return [
+          tool(
+            async ({ sql }: { sql: string }) => {
+              const client = new Client({ connectionString: conn, statement_timeout: 15_000, connectionTimeoutMillis: 10_000 });
+              await client.connect();
+              try {
+                if (readOnly) await client.query("BEGIN READ ONLY");
+                const result = await client.query(sql);
+                if (readOnly) await client.query("ROLLBACK");
+                return JSON.stringify(result.rows.slice(0, rowLimit));
+              } catch (err) {
+                if (readOnly) await client.query("ROLLBACK").catch(() => {});
+                return `SQL error: ${err instanceof Error ? err.message : String(err)}`;
+              } finally {
+                await client.end().catch(() => {});
+              }
+            },
+            { name, description, schema: z.object({ sql: z.string().describe("A single PostgreSQL statement") }) },
+          ) as unknown as StructuredTool,
+        ];
+      }
       case "tool.custom": {
         if (cfg(t, "mode") === "code") return null;
         const template = cfg(t, "template", "");
@@ -654,6 +793,8 @@ class RunContext {
         if (t.type.startsWith("prebuilt.")) {
           const spec = prebuiltTool(t.type.slice("prebuilt.".length));
           if (!spec) return null;
+          // Self-hosted search must be reachable from the internet in test runs.
+          if (spec.id === "searxng") assertPublicUrl(this.req.credentials.SEARXNG_API_BASE ?? "");
           if (spec.provider) {
             const provider = this.providerOf(owner);
             if (provider !== spec.provider) {
@@ -707,6 +848,29 @@ class RunContext {
     return this.mcpTools.filter((t) => t.name.startsWith(prefix) && (only.length === 0 || only.includes(t.name.slice(prefix.length))));
   }
 
+  /** Instructions plus context from connected MCP resources and prompts. */
+  private async instructionsFor(node: WorkflowNode) {
+    let prompt = this.promptFor(node);
+    for (const ctx of this.g.slot(node.id, "skills").filter((n) => n.type === "mcp.resource" || n.type === "mcp.prompt")) {
+      const server = this.g.slot(ctx.id, "server")[0];
+      if (!server) continue;
+      await this.mcpToolsFrom(server, ["__init_only__"]);
+      const client = await this.mcp?.getClient(this.serverName(server));
+      if (!client) throw new Error(`${ctx.data.label}: MCP server ${server.data.label} isn't connected.`);
+      let text = "";
+      if (ctx.type === "mcp.resource") {
+        const res = await client.readResource({ uri: cfg(ctx, "uri", "") });
+        text = res.contents.map((c) => ("text" in c ? String(c.text) : "")).join("\n");
+      } else {
+        const args = Object.fromEntries((cfg<KeyValue[]>(ctx, "arguments", []) ?? []).filter((a) => a.key).map((a) => [a.key, a.value]));
+        const res = await client.getPrompt({ name: cfg(ctx, "promptName", ""), arguments: args });
+        text = res.messages.map((m) => (m.content.type === "text" ? m.content.text : "")).filter(Boolean).join("\n\n");
+      }
+      prompt += `\n\n## ${ctx.data.label}\n${text.slice(0, 50_000)}`;
+    }
+    return prompt;
+  }
+
   private promptFor(node: WorkflowNode) {
     let prompt = cfg(node, "systemPrompt", "");
     for (const s of this.g.slot(node.id, "skills")) {
@@ -732,9 +896,12 @@ class RunContext {
       const c = mw.data.config;
       const exit = (c.exitBehavior as "end" | "error" | undefined) || "end";
       switch (mw.type) {
-        case "middleware.humanInTheLoop":
-          say(`${mw.data.label}: approvals pause the run in exported code; test runs approve tool calls automatically.`);
+        case "middleware.humanInTheLoop": {
+          // Approvals pause the run; DeepAgents take them as interruptOn instead.
+          if (!this.isFlowAgent(node)) say(`${mw.data.label}: approvals on sub-agents only pause in exported code; this test run executes those tools directly.`);
+          else if (node.type !== "agent.deep") out.push(humanInTheLoopMiddleware({ interruptOn: this.approvalsFor(node) }));
           break;
+        }
         case "middleware.custom":
           say(`${mw.data.label}: custom code runs in exported code only and was skipped.`);
           break;
@@ -747,6 +914,9 @@ class RunContext {
           out.push(openAIModerationMiddleware({ model: new ChatOpenAI({ model: "gpt-5.4-mini", apiKey }), checkInput: !!c.checkInput, checkOutput: !!c.checkOutput, checkToolResults: !!c.checkToolResults, exitBehavior: (c.exitBehavior || "end") as never }));
           break;
         }
+        case "middleware.rateLimit":
+          out.push(rateLimitMiddleware(Math.max(1, Number(c.perMinute) || 30)));
+          break;
         case "middleware.modelCallLimit":
           out.push(modelCallLimitMiddleware(clean({ runLimit: num(c.runLimit), threadLimit: num(c.threadLimit), exitBehavior: exit })));
           break;
@@ -804,7 +974,17 @@ class RunContext {
     const name = toIdent(cfg(node, "name", node.data.label));
     const middleware = (await this.middlewareFor(node)) as never[];
     const responseFormat = this.responseFormatFor(node) as never;
-    const extra = { middleware, ...(responseFormat ? { responseFormat } : {}) };
+    const store = await this.memoryStoreFor(node);
+    const approvals = this.isFlowAgent(node) ? this.approvalsFor(node) : {};
+    const needsApproval = Object.keys(approvals).length > 0;
+    const extra = {
+      middleware,
+      ...(responseFormat ? { responseFormat } : {}),
+      ...(store ? { store } : {}),
+      // A checkpointer lets the agent pause for approval and resume from the same point.
+      ...(needsApproval ? { checkpointer: this.agentSaver() } : {}),
+      ...(needsApproval && node.type === "agent.deep" ? { interruptOn: approvals } : {}),
+    };
     let agent;
     if (node.type === "agent.supervisor") {
       const subs = this.g.slot(node.id, "agents").filter((s) => s.type === "agent.sub");
@@ -817,7 +997,7 @@ class RunContext {
           ) as unknown as StructuredTool,
         );
       }
-      agent = createAgent({ name, model, tools, systemPrompt: this.promptFor(node), ...extra });
+      agent = createAgent({ name, model, tools, systemPrompt: await this.instructionsFor(node), ...extra });
     } else if (node.type === "agent.deep") {
       const subs = this.g.slot(node.id, "agents").filter((s) => s.type === "agent.sub");
       const subagents = [];
@@ -825,7 +1005,7 @@ class RunContext {
         subagents.push({
           name: cfg(s, "name", s.data.label),
           description: cfg(s, "description", ""),
-          systemPrompt: this.promptFor(s),
+          systemPrompt: await this.instructionsFor(s),
           tools: await this.toolsFor(s),
           ...(this.g.slot(s.id, "model").length ? { model: await this.modelFor(s) } : {}),
           middleware: (await this.middlewareFor(s)) as never[],
@@ -837,9 +1017,9 @@ class RunContext {
       }
       // Loaded on demand: deepagents pulls in a large dependency tree.
       const { createDeepAgent } = await import("deepagents");
-      agent = createDeepAgent({ name, model, tools, systemPrompt: this.promptFor(node), subagents, ...extra });
+      agent = createDeepAgent({ name, model, tools, systemPrompt: await this.instructionsFor(node), subagents, ...extra });
     } else {
-      agent = createAgent({ name, model, tools, systemPrompt: this.promptFor(node), ...extra });
+      agent = createAgent({ name, model, tools, systemPrompt: await this.instructionsFor(node), ...extra });
     }
     const wrapped = agent as unknown as { invoke: (input: { messages: RunMessage[] }, config?: Record<string, unknown>) => Promise<{ messages: unknown[] }> };
     this.agents.set(node.id, wrapped);
@@ -867,8 +1047,36 @@ class RunContext {
     if (u) this.emit({ type: "usage", nodeId, input: u.input_tokens ?? 0, output: u.output_tokens ?? 0, total: u.total_tokens ?? 0 });
   }
 
+  /** Checkpointer for agents with tool approvals (restored when resuming). */
+  private saver?: MemorySaver;
+  private pendingResume?: { nodeId: string; decision: "approved" | "rejected"; threadId: string; count: number };
+  private agentSaver() {
+    if (!this.saver) this.saver = restoreSaver();
+    return this.saver;
+  }
+
+  /** Agents on the canvas flow (not sub-agents), which can pause the run. */
+  private isFlowAgent(node: WorkflowNode) {
+    return this.g.wf.edges.some((e) => e.target === node.id && e.targetHandle === "in");
+  }
+
+  /** Tools that need approval, from Human Approval middleware on the agent. */
+  private approvalsFor(node: WorkflowNode) {
+    const out: Record<string, { allowedDecisions: ("approve" | "edit" | "reject")[] }> = {};
+    for (const m of this.g.slot(node.id, "middleware").filter((x) => x.type === "middleware.humanInTheLoop")) {
+      const decisions: ("approve" | "edit" | "reject")[] = ["approve", ...(m.data.config.allowEdit ? (["edit"] as const) : []), ...(m.data.config.allowReject !== false ? (["reject"] as const) : [])];
+      for (const t of ((m.data.config.tools as string[]) ?? []).filter(Boolean)) out[t] = { allowedDecisions: decisions };
+    }
+    return out;
+  }
+
   async runAgent(node: WorkflowNode, input: RunMessage[], reportTo: string): Promise<string> {
     const agent = await this.buildAgent(node);
+    const pausable = this.isFlowAgent(node) && Object.keys(this.approvalsFor(node)).length > 0;
+    const resume = this.pendingResume?.nodeId === node.id ? this.pendingResume : undefined;
+    if (resume) this.pendingResume = undefined;
+    const threadId = resume?.threadId ?? uid("thread");
+    let paused: { actionRequests?: { name: string; args?: unknown }[] } | undefined;
     // Sub-agents with memory see their earlier delegations from this run.
     const remembers =
       node.type === "agent.sub" && this.g.slot(node.id, "memory").some((m) => ["memory.conversation", "memory.checkpoint", "memory.persistent", "memory.shortTerm"].includes(m.type));
@@ -878,7 +1086,20 @@ class RunContext {
     // Sub-agents stream into their parent's node, labelled with their name.
     const own = node.id === reportTo ? undefined : String(cfg(node, "name", node.data.label));
     const src = (inner?: string) => (inner ? (own ? `${own} › ${inner}` : inner) : own);
-    return streamAgent(agent as unknown as StreamableAgent, messages, { recursionLimit: recursion, ...this.lc }, {
+    const runInput = resume
+      ? new Command({
+          resume: {
+            decisions: Array.from({ length: resume.count }, () =>
+              resume.decision === "approved" ? { type: "approve" } : { type: "reject", message: "The reviewer rejected this action. Do not retry it; tell the user instead." },
+            ),
+          },
+        })
+      : { messages };
+    const runConfig = { recursionLimit: recursion, ...this.lc, ...(pausable ? { configurable: { thread_id: threadId } } : {}) };
+    return streamAgent(agent as unknown as StreamableAgent, runInput, runConfig, {
+      onInterrupt: (value) => {
+        paused = value as typeof paused;
+      },
       onToken: (text, a) => this.emit({ type: "token", nodeId: reportTo, text, source: src(a) }),
       onReasoning: (text, a) => this.emit({ type: "reasoning", nodeId: reportTo, text, source: src(a) }),
       onToolArgs: (c, a) => this.emit({ type: "tool_args", nodeId: reportTo, callId: c.id, name: c.name, delta: c.delta, source: src(a) }),
@@ -893,6 +1114,7 @@ class RunContext {
         this.emit({ type: "log", level: "info", nodeId: reportTo, message: `Structured output: ${JSON.stringify(value).slice(0, 400)}` });
       },
     }).then((answer) => {
+      if (paused) throw new AgentPause((paused.actionRequests ?? []).map((a) => ({ name: a.name, args: a.args })), threadId);
       if (remembers) this.subHistory.set(node.id, [...prior, ...input.filter((m) => m.role === "user"), { role: "assistant", content: answer }]);
       return answer;
     });
@@ -901,6 +1123,30 @@ class RunContext {
 
 // ───────────── helpers
 class StepError extends Error {}
+
+/** Test runs may only reach databases on public hosts (e.g. Neon, Supabase, RDS with a public endpoint). */
+async function assertPublicDatabase(conn: string) {
+  let host: string;
+  try {
+    host = new URL(conn).hostname;
+  } catch {
+    throw new Error("Invalid database connection string.");
+  }
+  assertPublicUrl(`https://${host}`);
+  if (process.env.AGENTSKIT_ALLOW_LOCAL_URLS === "1") return;
+  const { lookup } = await import("node:dns/promises");
+  for (const { address } of await lookup(host, { all: true })) assertPublicUrl(`https://${address.includes(":") ? `[${address}]` : address}`);
+}
+
+/** An agent stopped to ask a person to approve tool calls. */
+class AgentPause extends Error {
+  constructor(
+    readonly actions: { name: string; args?: unknown }[],
+    readonly threadId: string,
+  ) {
+    super("Waiting for approval");
+  }
+}
 
 function asLc(msgs: RunMessage[]) {
   return msgs.map((m) =>

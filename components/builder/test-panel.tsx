@@ -1,10 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Activity, Maximize2, Minimize2, Play, Square, KeyRound, Check, X, Loader2, AlertCircle, MinusCircle, Pause, Wrench, ExternalLink, RotateCcw, MessageSquare, Info, ChevronDown } from "lucide-react";
+import { Activity, Database, Maximize2, Minimize2, Play, Square, KeyRound, Check, X, Loader2, AlertCircle, MinusCircle, Pause, Wrench, ExternalLink, RotateCcw, MessageSquare, Info, ChevronDown } from "lucide-react";
 import { useBuilder, toWorkflow, type StreamEntry, type ToolActivity } from "@/lib/builder/store";
 import { runRequirements } from "@/lib/runtime/requirements";
-import { credentialInfo, type RunEvent, type RunMessage, type ResumeState } from "@/lib/runtime/events";
+import { credentialInfo, type MemoryItem, type RunEvent, type RunMessage, type ResumeState } from "@/lib/runtime/events";
 import { getUploads, uploadIdsIn } from "@/lib/store/files";
 import { validateWorkflow, type ValidationResult } from "@/lib/workflow/validate";
 import { secretStore } from "@/lib/store/settings";
@@ -104,6 +104,22 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
   const [history, setHistory] = useState<RunMessage[]>([]);
   const [remember, setRemember] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  // Long-term memory (LangGraph store) is kept in this browser per project.
+  const memoryKey = `agentskit:memory:${projectId}`;
+  const usesLongTerm = workflow.nodes.some((n) => n.type === "memory.longTerm");
+  const [memory, setMemoryState] = useState<MemoryItem[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(memoryKey) ?? "[]") as MemoryItem[];
+    } catch {
+      return [];
+    }
+  });
+  const setMemory = (items: MemoryItem[]) => {
+    setMemoryState(items);
+    try {
+      localStorage.setItem(memoryKey, JSON.stringify(items));
+    } catch {}
+  };
   const [tracing, setTracingState] = useState(() => {
     try {
       return localStorage.getItem("agentskit:tracing") === "1";
@@ -165,7 +181,7 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
       const res = await fetch("/api/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workflow, input: text, history: reqs.hasMemory ? history : [], credentials: secretStore.all(), documents, resume, ...(tracing && secretStore.get("LANGSMITH_API_KEY") ? { tracing: { project: projectName } } : {}) }),
+        body: JSON.stringify({ workflow, input: text, history: reqs.hasMemory ? history : [], credentials: secretStore.all(), documents, resume, ...(usesLongTerm ? { memory } : {}), ...(tracing && secretStore.get("LANGSMITH_API_KEY") ? { tracing: { project: projectName } } : {}) }),
         signal: ctrl.signal,
       });
       if (!res.ok || !res.body) throw new Error((await res.text()) || `Request failed (${res.status})`);
@@ -200,6 +216,7 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
             outcome = "success";
             detail = `Test run completed in ${(ev.durationMs / 1000).toFixed(1)}s`;
             answer = ev.output;
+            if (ev.memory) setMemory(ev.memory);
             if (reqs.hasMemory) setHistory(ev.messages);
           } else if (ev.type === "fatal") {
             outcome = "error";
@@ -294,6 +311,7 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
           </p>
         )}
         {reqs.hasMemory && <p className="mt-2 flex items-center gap-1.5 text-[11.5px] text-muted"><MessageSquare className="size-3.5" /> Memory is attached — follow-up runs continue the conversation.</p>}
+        {usesLongTerm && <LongTermMemory items={memory} onClear={() => setMemory([])} />}
 
         {reqs.credentials.length > 0 && (
           <div className="mt-4 rounded-xl border border-line p-3">
@@ -617,7 +635,9 @@ function ToolCallRow({ call }: { call: ToolActivity }) {
   return (
     <div className="rounded-md bg-subtle px-2 py-1.5 text-[11.5px]">
       <button onClick={() => setOpen((o) => !o)} className="flex w-full items-center gap-1.5 text-left">
-        {call.status === "running" || call.status === "writing" ? (
+        {call.status === "approval" ? (
+          <Pause className="size-3 shrink-0 text-warn" />
+        ) : call.status === "running" || call.status === "writing" ? (
           <Loader2 className="size-3 shrink-0 animate-spin text-accent" />
         ) : call.status === "error" ? (
           <AlertCircle className="size-3 shrink-0 text-err" />
@@ -629,7 +649,7 @@ function ToolCallRow({ call }: { call: ToolActivity }) {
           {call.name}
         </span>
         <span className="min-w-0 flex-1 truncate font-mono text-faint">{args}</span>
-        <span className="shrink-0 text-faint">{call.status === "writing" ? "writing arguments…" : call.status === "running" ? "running…" : open ? "hide" : "result"}</span>
+        <span className="shrink-0 text-faint">{call.status === "writing" ? "writing arguments…" : call.status === "approval" ? "needs approval" : call.status === "running" ? "running…" : open ? "hide" : "result"}</span>
       </button>
       {open && call.output !== undefined && (
         <pre className="mt-1.5 max-h-48 overflow-auto rounded bg-panel p-2 font-mono text-[11px] leading-snug whitespace-pre-wrap text-muted">{call.output || "(empty)"}</pre>
@@ -825,6 +845,37 @@ function EventsTab({ onFocusNode }: { onFocusNode: (id: string) => void }) {
           </table>
         )}
       </div>
+    </div>
+  );
+}
+
+/** What the agent has saved to long-term memory across test runs. */
+function LongTermMemory({ items, onClear }: { items: MemoryItem[]; onClear: () => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="mt-2 text-[11.5px] text-muted">
+      <div className="flex items-center gap-1.5">
+        <Database className="size-3.5" /> Long-term memory: {items.length} saved
+        {items.length > 0 && (
+          <>
+            <button onClick={() => setOpen((o) => !o)} className="ml-1 text-faint hover:text-fg">
+              {open ? "hide" : "view"}
+            </button>
+            <button onClick={onClear} className="text-faint hover:text-err">
+              clear
+            </button>
+          </>
+        )}
+      </div>
+      {open && (
+        <ul className="mt-1.5 max-h-40 space-y-1 overflow-y-auto rounded-lg border border-line bg-bg p-2">
+          {items.map((m) => (
+            <li key={`${m.namespace.join("/")}/${m.key}`} className="leading-snug">
+              <span className="font-mono text-faint">{m.key}</span> {String((m.value as { memory?: unknown }).memory ?? JSON.stringify(m.value))}
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

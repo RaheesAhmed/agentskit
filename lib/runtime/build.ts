@@ -1,4 +1,5 @@
 import "server-only";
+import { InMemoryCache } from "@langchain/core/caches";
 
 // Builds real LangChain objects for the test runner from the same catalog the
 // code exporter uses. Every module is imported through a static map so the
@@ -14,6 +15,12 @@ import type { WorkflowNode } from "../workflow/types";
 type Mod = Record<string, unknown>;
 const MODULES: Record<string, () => Promise<Mod>> = {
   "@langchain/openai": () => import("@langchain/openai"),
+  "@langchain/aws": () => import("@langchain/aws"),
+  "@langchain/google-genai": () => import("@langchain/google-genai"),
+  "@langchain/google-vertexai": () => import("@langchain/google-vertexai"),
+  "@langchain/fireworks": () => import("@langchain/fireworks"),
+  "@langchain/together-ai": () => import("@langchain/together-ai"),
+  "@langchain/ollama": () => import("@langchain/ollama"),
   "@langchain/anthropic": () => import("@langchain/anthropic"),
   "@langchain/google": () => import("@langchain/google"),
   "@langchain/mistralai": () => import("@langchain/mistralai"),
@@ -71,6 +78,9 @@ export async function evalExpr(e: Expr, creds: Record<string, string>): Promise<
   return out;
 }
 
+/** Shared in-memory response cache for models with "Cache identical requests". */
+const responseCache = new InMemoryCache();
+
 /** Instantiates the chat model class for a model node. */
 export async function buildModel(node: WorkflowNode, creds: Record<string, string>): Promise<BaseChatModel> {
   const provider = node.type.slice("model.".length);
@@ -79,12 +89,46 @@ export async function buildModel(node: WorkflowNode, creds: Record<string, strin
   const mod = await MODULES[info.pkg]();
   const Ctor = mod[info.className] as new (o: Record<string, unknown>) => BaseChatModel;
   const keyEnv = providerKeyEnv(provider, node.data.config);
-  const opts: Record<string, unknown> = { model: cfg<string>(node, "model", info.models[0] ?? ""), maxRetries: 2 };
+  const c = node.data.config;
+  const opts: Record<string, unknown> = { model: cfg<string>(node, "model", info.models[0] ?? ""), maxRetries: c.maxRetries === "" || c.maxRetries === undefined ? 2 : Math.min(Number(c.maxRetries), 6) };
+  if (c.timeout) opts.timeout = Number(c.timeout);
+  if (c.maxConcurrency) opts.maxConcurrency = Number(c.maxConcurrency);
+  if (c.cache) opts.cache = responseCache;
   if (keyEnv) opts.apiKey = creds[keyEnv];
   if (provider === "custom") {
     const baseURL = cfg<string>(node, "baseUrl", "");
     assertPublicUrl(baseURL);
     opts.configuration = { baseURL };
+  }
+  // Providers that authenticate with more than one value.
+  if (provider === "azure_openai") {
+    delete opts.apiKey;
+    Object.assign(opts, {
+      azureOpenAIApiKey: creds.AZURE_OPENAI_API_KEY,
+      azureOpenAIApiInstanceName: creds.AZURE_OPENAI_API_INSTANCE_NAME,
+      azureOpenAIApiDeploymentName: creds.AZURE_OPENAI_API_DEPLOYMENT_NAME || opts.model,
+      azureOpenAIApiVersion: creds.AZURE_OPENAI_API_VERSION || "2024-10-21",
+    });
+  }
+  if (provider === "bedrock") {
+    delete opts.apiKey;
+    opts.region = creds.AWS_DEFAULT_REGION || "us-east-1";
+    opts.credentials = { accessKeyId: creds.BEDROCK_AWS_ACCESS_KEY_ID, secretAccessKey: creds.BEDROCK_AWS_SECRET_ACCESS_KEY };
+  }
+  if (provider === "google-vertexai") {
+    delete opts.apiKey;
+    let credentials: Record<string, string>;
+    try {
+      credentials = JSON.parse(creds.GOOGLE_APPLICATION_CREDENTIALS ?? "");
+    } catch {
+      throw new Error("For test runs, paste the contents of your service-account JSON file as GOOGLE_APPLICATION_CREDENTIALS.");
+    }
+    opts.authOptions = { credentials, projectId: credentials.project_id };
+  }
+  if (provider === "ollama") {
+    const baseUrl = cfg<string>(node, "baseUrl", "") || "http://localhost:11434";
+    assertPublicUrl(baseUrl);
+    opts.baseUrl = baseUrl;
   }
   const temp = node.data.config.temperature;
   if (temp !== "" && temp !== undefined) opts.temperature = Number(temp);
