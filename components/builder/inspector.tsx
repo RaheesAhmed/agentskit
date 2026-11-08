@@ -12,6 +12,7 @@ import type { StateVar, StateVarType } from "@/lib/workflow/types";
 import { Select } from "../ui/field";
 import { Variable } from "lucide-react";
 import { NodeIcon } from "../ui/node-icon";
+import { ComponentMark } from "../ui/component-mark";
 import { Button } from "../ui/button";
 import { Badge, Input, Label, Textarea } from "../ui/field";
 import { Menu } from "../ui/menu";
@@ -48,7 +49,7 @@ function WorkflowInspector({ description, onDescription, validation, onFocusNode
   return (
     <div className="space-y-6 p-4">
       <div>
-        <div className="text-[11px] font-semibold tracking-wide text-faint uppercase">Workflow</div>
+        <div className="text-[12px] font-medium text-faint">Workflow</div>
         <div className="mt-3 space-y-3">
           <div>
             <Label htmlFor="wf-name">Name</Label>
@@ -75,7 +76,7 @@ function WorkflowInspector({ description, onDescription, validation, onFocusNode
       </div>
       <div>
         <div className="mb-2 flex items-center justify-between">
-          <span className="text-[11px] font-semibold tracking-wide text-faint uppercase">Health</span>
+          <span className="text-[12px] font-medium text-faint">Health</span>
           {validation.ok ? <Badge tone="ok">Ready</Badge> : <Badge tone="err">{validation.errors} error{validation.errors === 1 ? "" : "s"}</Badge>}
         </div>
         <IssueList validation={validation} onFocusNode={onFocusNode} limit={6} />
@@ -127,7 +128,7 @@ function MultiInspector({ nodes }: { nodes: AkNode[] }) {
   const del = useBuilder((s) => s.deleteNodes);
   return (
     <div className="p-4">
-      <div className="text-[11px] font-semibold tracking-wide text-faint uppercase">Selection</div>
+      <div className="text-[12px] font-medium text-faint">Selection</div>
       <p className="mt-2 text-[15px] font-semibold">{nodes.length} components</p>
       <ul className="mt-3 space-y-1">
         {nodes.map((n) => {
@@ -187,9 +188,7 @@ function NodeInspector({ node, validation, onFocusNode }: { node: AkNode; valida
     <div className="pb-8">
       <div className="border-b border-line p-4">
         <div className="flex items-start gap-3">
-          <div className={cn("grid size-9 shrink-0 place-items-center rounded-lg border border-line bg-subtle", def.category === "agents" ? "text-accent" : "text-muted")}>
-            <NodeIcon name={def.icon} className="size-[18px]" />
-          </div>
+          <ComponentMark def={def} size="lg" />
           <div className="min-w-0 flex-1">
             <input
               value={node.data.label}
@@ -264,7 +263,7 @@ function NodeInspector({ node, validation, onFocusNode }: { node: AkNode; valida
       {def.fields.length === 0 && <p className="border-b border-line p-4 text-[12.5px] text-muted">This component has no settings.</p>}
 
       <div className="border-b border-line p-4">
-        <div className="mb-1 text-[11px] font-semibold tracking-wide text-faint uppercase">When to use</div>
+        <div className="mb-1 text-[12px] font-medium text-faint">When to use</div>
         <p className="text-[12.5px] leading-relaxed text-muted">{def.usage}</p>
       </div>
 
@@ -304,7 +303,7 @@ function RunOutput({ run, toolCalls }: { run?: NodeRun; toolCalls: ToolActivity[
       {(run?.output || run?.live) && <Block label="Output" text={run.output ?? run.live ?? ""} />}
       {tools.length > 0 && (
         <div>
-          <div className="mb-1.5 text-[11px] font-semibold tracking-wide text-faint uppercase">Tool calls ({tools.length})</div>
+          <div className="mb-1.5 text-[12px] font-medium text-faint">Tool calls ({tools.length})</div>
           <div className="space-y-2">
             {tools.map((t, i) => (
               <details key={`${t.callId}-${i}`} className="group rounded-lg border border-line bg-bg" open={tools.length <= 2}>
@@ -343,7 +342,7 @@ function Block({ label, text, mono, tone }: { label: string; text: string; mono?
   return (
     <div>
       <div className="mb-1 flex items-center justify-between">
-        <span className="text-[11px] font-semibold tracking-wide text-faint uppercase">{label}</span>
+        <span className="text-[12px] font-medium text-faint">{label}</span>
         <button
           onClick={() => {
             void navigator.clipboard.writeText(text);
@@ -369,7 +368,7 @@ function Connections({ node, slots, onFocusNode }: { node: AkNode; slots: PortDe
 
   return (
     <div className="space-y-3 border-b border-line p-4">
-      <div className="text-[11px] font-semibold tracking-wide text-faint uppercase">Connected resources</div>
+      <div className="text-[12px] font-medium text-faint">Connected resources</div>
       {slots.map((slot) => {
         const attached = edges
           .filter((e) => e.target === node.id && e.targetHandle === slot.id)
@@ -487,7 +486,7 @@ function VariablesPanel() {
   return (
     <div>
       <div className="mb-2 flex items-center justify-between">
-        <span className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-faint uppercase">
+        <span className="flex items-center gap-1.5 text-[12px] font-medium text-faint">
           <Variable className="size-3.5" /> Variables
         </span>
         <button

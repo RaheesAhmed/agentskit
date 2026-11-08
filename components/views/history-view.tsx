@@ -147,7 +147,7 @@ export function HistoryView() {
         <div className="space-y-8">
           {groups.map((g) => (
             <section key={g.day}>
-              <h2 className="mb-2 text-[12px] font-semibold tracking-wide text-faint uppercase">{g.day}</h2>
+              <h2 className="mb-2 text-[12px] font-medium text-faint">{g.day}</h2>
               <div className="relative rounded-xl border border-line bg-panel p-2">
                 {g.items.map((a) => (
                   <ActivityItem key={a.id} activity={a} />

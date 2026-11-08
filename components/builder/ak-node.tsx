@@ -5,7 +5,7 @@ import { Handle, Position, useConnection, type NodeProps } from "@xyflow/react";
 import { Check, Loader2, AlertCircle, Pause, MinusCircle, Plus } from "lucide-react";
 import { getComponent, categoryOf, flowOutputs, providerInfo } from "@/lib/workflow/registry";
 import { useBuilder, findCompatibleConnection, type AkNode } from "@/lib/builder/store";
-import { NodeIcon } from "../ui/node-icon";
+import { ComponentMark } from "../ui/component-mark";
 import { cn } from "@/lib/utils";
 
 function summary(kind: string, c: Record<string, unknown>): string | null {
@@ -180,14 +180,12 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
       {def.flowIn && <Handle type="target" position={Position.Left} id="in" title="Input" />}
 
       <div className={cn("flex gap-2.5", compact ? "items-center p-2.5" : "items-start p-3 pb-2.5")}>
-        <div className={cn("grid size-8 shrink-0 place-items-center rounded-lg border border-line bg-subtle", def.category === "agents" ? "text-accent" : "text-muted")}>
-          <NodeIcon name={def.icon} className="size-4" />
-        </div>
+        <ComponentMark def={def} />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             <span className="truncate text-[13px] leading-tight font-semibold">{data.label}</span>
             {def.availability !== "ready" && (
-              <span className="shrink-0 rounded px-1 text-[9.5px] font-semibold tracking-wide text-faint uppercase ring-1 ring-line" title={def.availabilityNote}>
+              <span className="shrink-0 rounded px-1.5 text-[10.5px] font-medium text-faint ring-1 ring-line" title={def.availabilityNote}>
                 {def.availability === "planned" ? "planned" : "export"}
               </span>
             )}

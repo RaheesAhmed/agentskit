@@ -56,7 +56,7 @@ export default function Home() {
           </nav>
           <div className="flex-1" />
           <Link href="/dashboard" className={buttonClass("primary", "sm")}>
-            Start Building <ArrowRight />
+            Start building
           </Link>
         </div>
       </header>
@@ -69,7 +69,7 @@ export default function Home() {
               <span className="inline-flex items-center gap-2 rounded-full border border-line px-3 py-1 text-[12px] text-muted">
                 Visual IDE for LangChain, LangGraph &amp; Deep Agents
               </span>
-              <h1 className="font-display mt-7 text-[42px] leading-[1.08] text-balance sm:text-[64px]">
+              <h1 className="t-display mt-7 text-balance">
                 Build AI agents on a canvas.
                 <br />
                 <span className="text-muted">Ship them as real code.</span>
@@ -79,10 +79,10 @@ export default function Home() {
               </p>
               <div className="mt-8 flex flex-wrap justify-center gap-3">
                 <Link href="/dashboard" className={buttonClass("primary", "lg")}>
-                  Start Building <ArrowRight />
+                  Start building
                 </Link>
                 <Link href="/templates" className={buttonClass("outline", "lg")}>
-                  Explore Templates
+                  Browse templates
                 </Link>
               </div>
               <p className="mt-4 text-[12.5px] text-faint">No sign-up. Runs in your browser. Free.</p>
@@ -97,7 +97,7 @@ export default function Home() {
         <section id="features" className="mx-auto max-w-6xl scroll-mt-20 px-4 py-20 sm:px-6">
           <div className="max-w-2xl">
             <p className="text-[13px] font-medium text-muted">Not another chatbot</p>
-            <h2 className="font-display mt-2 text-[32px] leading-tight sm:text-[40px]">A development environment for agents</h2>
+            <h2 className="font-display mt-2 text-[30px] leading-[1.1] text-balance sm:text-[38px]">A development environment for agents</h2>
             <p className="mt-3 text-muted">Everything you&apos;d wire up by hand in LangGraph — represented as structured, validated graph data you can see and edit.</p>
           </div>
           <div className="mt-12 grid gap-px overflow-hidden rounded-xl border border-line bg-line sm:grid-cols-2 lg:grid-cols-3">
@@ -117,7 +117,7 @@ export default function Home() {
             <div className="grid gap-12 lg:grid-cols-[1fr_1.3fr]">
               <div>
                 <p className="text-[13px] font-medium text-muted">Built on the official SDKs</p>
-                <h2 className="font-display mt-2 text-[32px] leading-tight sm:text-[40px]">The LangChain ecosystem, as building blocks</h2>
+                <h2 className="font-display mt-2 text-[30px] leading-[1.1] text-balance sm:text-[38px]">The LangChain ecosystem, as building blocks</h2>
                 <p className="mt-3 leading-relaxed text-muted">
                   Every component maps to a documented API. Integrations that can&apos;t run in a hosted test (local files, databases, stdio MCP) are labelled clearly and still export as working code.
                 </p>
@@ -144,7 +144,7 @@ export default function Home() {
 
         {/* How it works */}
         <section id="how" className="mx-auto max-w-6xl scroll-mt-20 px-4 py-20 sm:px-6">
-          <h2 className="font-display text-[32px] leading-tight sm:text-[40px]">How AgentsKit works</h2>
+          <h2 className="font-display text-[30px] leading-[1.1] text-balance sm:text-[38px]">How AgentsKit works</h2>
           <ol className="mt-10 grid gap-6 md:grid-cols-4">
             {STEPS.map((s, i) => (
               <li key={s.title} className="relative">
@@ -164,7 +164,7 @@ export default function Home() {
           <div className="mx-auto grid max-w-6xl items-center gap-12 px-4 py-20 sm:px-6 lg:grid-cols-[1fr_1.4fr]">
             <div>
               <p className="text-[13px] font-medium text-muted">Node.js code export</p>
-              <h2 className="font-display mt-2 text-[32px] leading-tight sm:text-[40px]">Your canvas, as code you&apos;d write yourself</h2>
+              <h2 className="font-display mt-2 text-[30px] leading-[1.1] text-balance sm:text-[38px]">Your canvas, as code you&apos;d write yourself</h2>
               <ul className="mt-6 space-y-3 text-[14px] text-muted">
                 {[
                   "Separate files for models, tools, MCP, memory, agents and the graph",
@@ -196,7 +196,7 @@ export default function Home() {
         <section className="mx-auto max-w-6xl px-4 py-20 sm:px-6">
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div>
-              <h2 className="font-display text-[32px] leading-tight sm:text-[40px]">Example workflows</h2>
+              <h2 className="font-display text-[30px] leading-[1.1] text-balance sm:text-[38px]">Example workflows</h2>
               <p className="mt-2 text-muted">Load any of these as an editable project.</p>
             </div>
             <Link href="/templates" className="inline-flex items-center gap-1 text-[14px] text-muted hover:text-fg">
@@ -221,10 +221,10 @@ export default function Home() {
         {/* CTA */}
         <section className="mx-auto max-w-6xl px-4 pb-20 sm:px-6">
           <div className="rounded-2xl border border-line bg-panel px-6 py-20 text-center">
-            <h2 className="font-display relative mt-5 text-[32px] leading-tight sm:text-[40px]">Build your first agent in minutes</h2>
+            <h2 className="font-display relative mt-5 text-[30px] leading-[1.1] text-balance sm:text-[38px]">Build your first agent in minutes</h2>
             <p className="mx-auto mt-3 max-w-lg text-muted">Open the dashboard, pick a template, and export working code — no account required.</p>
             <Link href="/dashboard" className={buttonClass("primary", "lg", "mt-8")}>
-              Start Building <ArrowRight />
+              Start building
             </Link>
           </div>
         </section>
@@ -237,7 +237,7 @@ export default function Home() {
             <p className="mt-3 max-w-sm text-[13px] leading-relaxed text-muted">A visual development environment for AI agents, built on LangChain.js, LangGraph.js, Deep Agents and MCP.</p>
           </div>
           <div>
-            <h3 className="text-[12px] font-semibold tracking-wide text-faint uppercase">Product</h3>
+            <h3 className="text-[12px] font-medium text-faint">Product</h3>
             <ul className="mt-3 space-y-2 text-[13px] text-muted">
               <li><Link href="/dashboard" className="hover:text-fg">Dashboard</Link></li>
               <li><Link href="/agents" className="hover:text-fg">My Agents</Link></li>
@@ -247,7 +247,7 @@ export default function Home() {
             </ul>
           </div>
           <div>
-            <h3 className="text-[12px] font-semibold tracking-wide text-faint uppercase">Docs</h3>
+            <h3 className="text-[12px] font-medium text-faint">Docs</h3>
             <ul className="mt-3 space-y-2 text-[13px] text-muted">
               <li><a href="https://docs.langchain.com/oss/javascript/langchain/overview" className="hover:text-fg" target="_blank" rel="noreferrer">LangChain.js</a></li>
               <li><a href="https://docs.langchain.com/oss/javascript/langgraph/overview" className="hover:text-fg" target="_blank" rel="noreferrer">LangGraph.js</a></li>

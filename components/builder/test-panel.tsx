@@ -520,7 +520,7 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
                 <div className="mt-2 text-[13px] leading-relaxed whitespace-pre-wrap">{done.output || <span className="text-muted">(no text output)</span>}</div>
                 {done.vars && (
                   <div className="mt-3 border-t border-ok/20 pt-2.5">
-                    <div className="text-[11px] font-semibold tracking-wide text-muted uppercase">Variables</div>
+                    <div className="text-[12px] font-medium text-muted">Variables</div>
                     <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[12px]">
                       {Object.entries(done.vars).map(([k, v]) => (
                         <div key={k} className="contents">
