@@ -47,6 +47,16 @@ export type RunEvent =
   | { type: "token"; nodeId: string; text: string; source?: string }
   | { type: "tool_start"; nodeId: string; callId: string; name: string; args: string; source?: string }
   | { type: "tool_end"; nodeId: string; callId: string; name: string; output: string; error: boolean; source?: string }
+  /** Model reasoning ("thinking"), streamed as it is generated. */
+  | { type: "reasoning"; nodeId: string; text: string; source?: string }
+  /** Tool-call arguments, streamed while the model writes them. */
+  | { type: "tool_args"; nodeId: string; callId: string; name: string; delta: string; source?: string }
+  /** Token usage of one model call. */
+  | { type: "usage"; nodeId: string; input: number; output: number; total: number; source?: string }
+  /** An internal step of an agent graph (model call, tools, middleware). */
+  | { type: "step"; nodeId: string; name: string; status: "started" | "completed" | "failed"; source?: string }
+  /** Data a tool or node sent with config.writer (stream mode "custom"). */
+  | { type: "custom"; nodeId: string; data: unknown; source?: string }
   | { type: "log"; level: "info" | "warn" | "error"; message: string; nodeId?: string }
   | { type: "interrupt"; nodeId: string; question: string; content: string; resume: Omit<ResumeState, "decision"> }
   | { type: "missing_credentials"; missing: { name: string; reason: string }[] }
