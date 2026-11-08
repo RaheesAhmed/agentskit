@@ -1,8 +1,11 @@
-// Streams a LangChain / LangGraph agent run with Event Streaming v3:
-// `agent.streamEvents(input, { version: "v3" })` yields typed protocol events
-// for every channel — LLM text and reasoning deltas, tool-call argument
-// deltas, tool lifecycle, token usage, node lifecycle and state values.
-// https://docs.langchain.com/oss/javascript/langchain/event-streaming
+// Streams a LangChain / LangGraph agent run with every event a developer
+// needs: LLM text and reasoning tokens, tool-call arguments as the model
+// writes them, tool lifecycle, token usage, internal steps and sub-agents.
+//
+// Uses `agent.stream()` with stream modes messages + updates + tools + custom
+// + tasks and `subgraphs: true` (https://docs.langchain.com/oss/javascript/langgraph/streaming).
+// Unlike `streamEvents(..., { version: "v3" })`, this keeps the messages stored
+// in state in the standard format, which strict providers (e.g. Groq) require.
 
 export interface Usage {
   input: number;
@@ -27,148 +30,147 @@ export interface StreamHandlers {
 }
 
 export interface StreamableAgent {
-  streamEvents: (input: { messages: unknown[] }, config: Record<string, unknown>) => Promise<AsyncIterable<ProtocolEventLike>>;
-}
-
-interface ProtocolEventLike {
-  method: string;
-  params: { namespace: string[]; node?: string; data: unknown };
+  stream: (input: { messages: unknown[] }, config: Record<string, unknown>) => Promise<AsyncIterable<unknown>>;
 }
 
 type Data = Record<string, unknown>;
+type MsgLike = {
+  id?: string;
+  type?: string;
+  _getType?: () => string;
+  text?: string;
+  content?: unknown;
+  tool_calls?: { id?: string; name: string; args: unknown }[];
+  tool_call_chunks?: { id?: string; name?: string; args?: string; index?: number }[];
+  usage_metadata?: { input_tokens?: number; output_tokens?: number; total_tokens?: number };
+  additional_kwargs?: Data;
+  kwargs?: Data;
+  status?: string;
+  update?: { messages?: unknown[] };
+};
 
-const textOfMessage = (m: unknown): string => {
+const typeOf = (m: MsgLike) => (typeof m._getType === "function" ? m._getType() : m.type) ?? "";
+const textOf = (m: unknown): string => {
   if (!m || typeof m !== "object") return typeof m === "string" ? m : "";
+  const o = m as MsgLike;
   // Tools that return a Command (e.g. DeepAgents' task tool) carry the message in update.messages.
-  const update = (m as { update?: { messages?: unknown[] } }).update;
-  if (Array.isArray(update?.messages) && update.messages.length) return textOfMessage(update.messages.at(-1));
-  const o = m as { text?: unknown; content?: unknown; kwargs?: { content?: unknown } };
+  if (Array.isArray(o.update?.messages) && o.update.messages.length) return textOf(o.update.messages.at(-1));
   if (typeof o.text === "string") return o.text;
   const content = o.content ?? o.kwargs?.content;
   if (typeof content === "string") return content;
-  if (Array.isArray(content)) return content.map((b) => (typeof b === "string" ? b : typeof (b as Data)?.text === "string" ? (b as Data).text : "")).join("");
+  if (Array.isArray(content)) return content.map((b) => (typeof b === "string" ? b : (b as Data)?.type === "text" && typeof (b as Data).text === "string" ? (b as Data).text : "")).join("");
   return "";
 };
+/** Reasoning text in a chunk: content blocks (OpenAI, Anthropic) or reasoning_content (Groq, DeepSeek, OpenRouter). */
+const reasoningOf = (m: MsgLike) => {
+  let out = "";
+  if (Array.isArray(m.content)) {
+    for (const b of m.content as Data[]) {
+      if (b?.type === "reasoning" && typeof b.reasoning === "string") out += b.reasoning;
+      else if (b?.type === "thinking" && typeof b.thinking === "string") out += b.thinking;
+    }
+  }
+  const ak = m.additional_kwargs ?? {};
+  if (typeof ak.reasoning_content === "string") out += ak.reasoning_content;
+  else if (typeof ak.reasoning === "string") out += ak.reasoning;
+  return out;
+};
 const asJson = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v ?? {}));
-const INTERNAL = new Set(["model_request", "tools", "root", "__start__"]);
 
 /** Runs the agent, forwarding stream events; resolves with the final answer text. */
 export async function streamAgent(agent: StreamableAgent, messages: unknown[], config: Record<string, unknown>, h: StreamHandlers): Promise<string> {
-  const stream = await agent.streamEvents({ messages }, { ...config, version: "v3" });
+  const stream = await agent.stream({ messages }, { ...config, streamMode: ["messages", "updates", "tools", "custom", "tasks"], subgraphs: true });
 
-  /** graph_name of each namespace segment, from lifecycle events. */
-  const graphNames = new Map<string, string>();
-  /** Sub-agents started by a tool (DeepAgents' `task`), keyed by the tool's namespace. */
+  /** Sub-agents started by DeepAgents' `task` tool, keyed by that tool task's namespace segment. */
   const taskAgents = new Map<string, string>();
-  /** Sub-agent that owns a namespace: the first named graph below the root agent's own steps. */
-  const agentOf = (ns: string[]): string | undefined => {
-    if (ns.length > 1 && taskAgents.has(ns[0])) return taskAgents.get(ns[0]);
-    for (let i = 1; i < ns.length; i++) {
-      const name = graphNames.get(ns.slice(0, i + 1).join("|")) ?? ns[i].split(":")[0];
-      if (name && !INTERNAL.has(name) && !name.endsWith("Middleware")) return name;
-    }
-    return ns.length > 1 ? "sub-agent" : undefined;
-  };
+  const agentOf = (ns: string[]): string | undefined => (ns.length ? (taskAgents.get(ns[0]) ?? ns[0].split(":")[0]) : undefined);
 
-  // Per model call (run_id): tool-call blocks by index, and whether text was streamed.
-  const calls = new Map<string, Map<number, { id: string; name: string }>>();
-  const streamedText = new Set<string>();
+  // Tool calls being written, per message id and chunk index.
+  const writing = new Map<string, { id: string; name: string }>();
   const toolNames = new Map<string, string>();
-  const started = new Set<string>();
+  const streamed = new Set<string>();
   let finalText = "";
   let structured: Data | undefined;
 
-  for await (const ev of stream) {
-    const { method } = ev;
-    const ns = ev.params.namespace ?? [];
-    const data = (ev.params.data ?? {}) as Data;
+  for await (const chunk of stream) {
+    if (!Array.isArray(chunk) || chunk.length !== 3) continue;
+    const [ns, mode, payload] = chunk as [string[], string, unknown];
     const who = agentOf(ns);
 
-    if (method === "lifecycle") {
-      const name = String(data.graph_name ?? "");
-      if (ns.length) graphNames.set(ns.join("|"), name);
-      const status = data.event === "started" ? "started" : data.event === "completed" ? "completed" : data.event === "failed" ? "failed" : undefined;
-      if (status && ns.length && name !== "root") h.onStep?.({ name, status }, who);
+    if (mode === "messages") {
+      const [m] = payload as [MsgLike, Data];
+      const t = typeOf(m);
+      if (t !== "ai" && t !== "AIMessageChunk") continue;
+      const key = m.id ?? "msg";
+      const text = textOf(m);
+      if (text) {
+        streamed.add(key);
+        h.onToken(text, who);
+      }
+      const reasoning = reasoningOf(m);
+      if (reasoning) h.onReasoning?.(reasoning, who);
+      for (const c of m.tool_call_chunks ?? []) {
+        const slot = `${key}:${c.index ?? 0}`;
+        if (c.id || c.name) {
+          const call = { id: c.id ?? writing.get(slot)?.id ?? slot, name: c.name ?? writing.get(slot)?.name ?? "tool" };
+          writing.set(slot, call);
+          toolNames.set(call.id, call.name);
+        }
+        const call = writing.get(slot);
+        if (call && c.args) h.onToolArgs?.({ ...call, delta: c.args }, who);
+      }
+      const u = m.usage_metadata;
+      if (u && (u.input_tokens || u.output_tokens)) h.onUsage?.({ input: u.input_tokens ?? 0, output: u.output_tokens ?? 0, total: u.total_tokens ?? (u.input_tokens ?? 0) + (u.output_tokens ?? 0) }, who);
       continue;
     }
 
-    if (method === "messages") {
-      const runId = String(data.run_id ?? "");
-      const event = data.event;
-      if (event === "content-block-start") {
-        const block = data.content as Data;
-        if (block?.type === "tool_call_chunk" || block?.type === "tool_call") {
-          const id = String(block.id ?? `${runId}-${data.index}`);
-          const name = String(block.name ?? "tool");
-          if (!calls.has(runId)) calls.set(runId, new Map());
-          calls.get(runId)!.set(Number(data.index), { id, name });
-          toolNames.set(id, name);
-          if (typeof block.args === "string" && block.args) h.onToolArgs?.({ id, name, delta: block.args }, who);
+    if (mode === "tasks") {
+      const p = payload as { id?: string; name?: string; input?: Data; result?: unknown; error?: unknown };
+      const name = String(p.name ?? "");
+      // DeepAgents delegate with the `task` tool: label the nested run with the sub-agent's name.
+      const call = (p.input?.lg_tool_call ?? undefined) as { name?: string; args?: { subagent_type?: string } } | undefined;
+      if (call?.name === "task" && call.args?.subagent_type && p.id) taskAgents.set(`${name}:${p.id}`, call.args.subagent_type);
+      if (!name || name.startsWith("__")) continue;
+      if ("input" in p) h.onStep?.({ name, status: "started" }, who);
+      else h.onStep?.({ name, status: p.error ? "failed" : "completed" }, who);
+      continue;
+    }
+
+    if (mode === "tools") {
+      const p = payload as { event?: string; toolCallId?: string; name?: string; input?: unknown; output?: unknown; error?: unknown };
+      const id = String(p.toolCallId ?? "");
+      const name = String(p.name ?? toolNames.get(id) ?? "tool");
+      if (p.event === "on_tool_start") h.onToolStart({ id, name, args: asJson(p.input) }, who);
+      else if (p.event === "on_tool_end") {
+        const out = p.output as MsgLike | undefined;
+        const status = out?.status ?? (out?.kwargs as { status?: string } | undefined)?.status;
+        h.onToolEnd({ id, name, output: textOf(out).slice(0, 20_000), error: status === "error" }, who);
+      } else if (p.event === "on_tool_error") {
+        const err = p.error as { message?: string } | undefined;
+        h.onToolEnd({ id, name, output: String(err?.message ?? err ?? "Tool failed"), error: true }, who);
+      }
+      continue;
+    }
+
+    if (mode === "custom") {
+      h.onCustom?.(payload, who);
+      continue;
+    }
+
+    if (mode === "updates" && ns.length === 0) {
+      for (const update of Object.values((payload ?? {}) as Data)) {
+        const u = update as { messages?: MsgLike[]; structuredResponse?: unknown } | null;
+        if (u?.structuredResponse && typeof u.structuredResponse === "object") {
+          structured = u.structuredResponse as Data;
+          h.onStructured?.(structured);
         }
-      } else if (event === "content-block-delta") {
-        const delta = data.delta as Data;
-        if (delta?.type === "text-delta" && typeof delta.text === "string" && delta.text) {
-          streamedText.add(runId);
-          h.onToken(delta.text, who);
-        } else if (delta?.type === "reasoning-delta" && typeof delta.reasoning === "string" && delta.reasoning) {
-          h.onReasoning?.(delta.reasoning, who);
-        } else if (delta?.type === "tool-call-delta" && typeof delta.args === "string") {
-          const call = calls.get(runId)?.get(Number(data.index));
-          if (call) h.onToolArgs?.({ ...call, delta: delta.args }, who);
-        }
-      } else if (event === "content-block-finish") {
-        const block = data.content as Data;
-        if (block?.type === "text" && typeof block.text === "string") {
+        for (const m of Array.isArray(u?.messages) ? u.messages : []) {
+          if (typeOf(m) !== "ai" && typeOf(m) !== "AIMessageChunk") continue;
+          const text = textOf(m);
           // Providers that don't stream tokens still show their answer.
-          if (!streamedText.has(runId) && block.text) h.onToken(block.text, who);
-          if (!who) finalText = block.text;
+          if (text && !streamed.has(m.id ?? "msg")) h.onToken(text);
+          if (!m.tool_calls?.length) finalText = text;
         }
-        if (block?.type === "tool_call" && block.id) toolNames.set(String(block.id), String(block.name ?? "tool"));
-      } else if (event === "message-finish") {
-        const u = data.usage as { input_tokens?: number; output_tokens?: number; total_tokens?: number } | undefined;
-        if (u) h.onUsage?.({ input: u.input_tokens ?? 0, output: u.output_tokens ?? 0, total: u.total_tokens ?? (u.input_tokens ?? 0) + (u.output_tokens ?? 0) }, who);
-        calls.delete(runId);
-        streamedText.delete(runId);
-      }
-      continue;
-    }
-
-    if (method === "tools") {
-      const id = String(data.tool_call_id ?? "");
-      if (data.event === "tool-started") {
-        const name = String(data.tool_name ?? toolNames.get(id) ?? "tool");
-        toolNames.set(id, name);
-        // A DeepAgent delegating to a sub-agent: label the nested events with its name.
-        try {
-          const input = typeof data.input === "string" ? JSON.parse(data.input) : data.input;
-          if (input?.subagent_type && ns.length) taskAgents.set(ns[0], String(input.subagent_type));
-        } catch {
-          /* not JSON */
-        }
-        if (!started.has(id)) {
-          started.add(id);
-          h.onToolStart({ id, name, args: asJson(data.input) }, who);
-        }
-      } else if (data.event === "tool-finished") {
-        const out = data.output as Data | undefined;
-        const status = (out as { status?: string; kwargs?: { status?: string } })?.status ?? (out as { kwargs?: { status?: string } })?.kwargs?.status;
-        h.onToolEnd({ id, name: toolNames.get(id) ?? "tool", output: textOfMessage(out).slice(0, 20_000), error: status === "error" }, who);
-      } else if (data.event === "tool-error") {
-        h.onToolEnd({ id, name: toolNames.get(id) ?? "tool", output: String(data.message ?? "Tool failed"), error: true }, who);
-      }
-      continue;
-    }
-
-    if (method === "custom") {
-      h.onCustom?.(data, who);
-      continue;
-    }
-
-    if (method === "values" && ns.length === 0) {
-      const sr = data.structuredResponse;
-      if (sr && typeof sr === "object" && sr !== structured) {
-        structured = sr as Data;
-        h.onStructured?.(structured);
       }
     }
   }

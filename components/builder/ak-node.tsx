@@ -149,6 +149,9 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
   const text = summary(data.kind, data.config);
   const st = run ? STATUS[run.status] : null;
   const color = cat.color;
+  // Models, tools, memory, middleware…: a compact chip; their setting is the subtitle.
+  const compact = !!def.provides && slots.length === 0 && !def.flowIn && outs.length === 0;
+  const io = data.kind === "logic.input" || data.kind === "logic.output";
 
   return (
     <div
@@ -159,7 +162,7 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
         st?.ring,
         drop && "ring-2 ring-accent/40 hover:ring-4 hover:ring-accent/70",
         // Room for every resource slot's label and + button.
-        slots.length >= 6 ? "w-[380px]" : slots.length === 5 ? "w-[320px]" : "w-[260px]",
+        compact ? "w-[210px]" : io ? "w-[220px]" : slots.length >= 6 ? "w-[380px]" : slots.length === 5 ? "w-[320px]" : "w-[260px]",
         dropDimmed && "opacity-40",
       )}
       style={{ ["--node-color" as string]: color }}
@@ -176,7 +179,7 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
       )}
       {def.flowIn && <Handle type="target" position={Position.Left} id="in" title="Input" />}
 
-      <div className="flex items-start gap-2.5 p-3 pb-2.5">
+      <div className={cn("flex gap-2.5", compact ? "items-center p-2.5" : "items-start p-3 pb-2.5")}>
         <div className={cn("grid size-8 shrink-0 place-items-center rounded-lg border border-line bg-subtle", def.category === "agents" ? "text-accent" : "text-muted")}>
           <NodeIcon name={def.icon} className="size-4" />
         </div>
@@ -189,8 +192,8 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
               </span>
             )}
           </div>
-          <div className="mt-0.5 text-[11px] text-faint">
-            {data.label === def.label ? cat.label : def.label}
+          <div className="mt-0.5 truncate text-[11px] text-faint" title={compact ? (text ?? undefined) : undefined}>
+            {compact && text ? text : data.label === def.label ? cat.label : def.label}
           </div>
         </div>
         {st && <st.icon className={cn("mt-0.5 size-4 shrink-0", st.cls)} />}
@@ -202,12 +205,13 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
           {drop.targetHandle && drop.targetHandle !== "in" ? ` → ${slots.find((x) => x.id === drop!.targetHandle)?.label ?? drop.targetHandle}` : ""}
         </div>
       )}
-      {text && <p className="mx-3 mb-2.5 line-clamp-2 text-[11.5px] leading-snug text-muted">{text}</p>}
+      {text && !compact && <p className={cn("mx-3 mb-2.5 text-[11.5px] leading-snug text-muted", io ? "line-clamp-1" : "line-clamp-2")}>{text}</p>}
 
-      {run && (run.output || run.error || run.detail || run.live || run.tools?.length) && (
+      {run && data.kind !== "logic.input" && (run.error || (!compact && (run.output || run.detail || run.live || run.tools?.length))) && (
         <div
           className={cn(
-            "mx-3 mb-2.5 line-clamp-3 rounded-md px-2 py-1.5 font-mono text-[10.5px] leading-snug",
+            "mx-3 mb-2.5 rounded-md px-2 py-1.5 font-mono text-[10.5px] leading-snug",
+            io ? "line-clamp-2" : "line-clamp-3",
             run.status === "error" ? "bg-err/10 text-err" : "bg-subtle text-muted",
           )}
         >
