@@ -429,6 +429,8 @@ export const PACKAGE_VERSIONS: Record<string, string> = {
   dotenv: "^18.0.9",
   typescript: "^5.9.3",
   tsx: "^4.23.15",
+  hono: "^4.13.17",
+  "@hono/node-server": "^2.1.6",
   "@types/node": "^22.20.5",
   "@types/pg": "^8.23.1",
 };

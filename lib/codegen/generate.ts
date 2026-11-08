@@ -742,6 +742,28 @@ export const ${name} = [
   const subConfig = (s: WorkflowNode, parentConfig: string) =>
     subRemembers(s) ? `, { configurable: { thread_id: \`\${${parentConfig}?.configurable?.thread_id ?? "default"}:${toIdent(cfg(s, "name", s.data.label))}\` } }` : "";
 
+  /**
+   * A workflow that is just Input → one agent → Output needs no StateGraph:
+   * createAgent / createDeepAgent already return a compiled LangGraph graph,
+   * so that agent is exported as the graph itself.
+   */
+  const singleAgent = (() => {
+    const flowUsed = g.flowNodes().filter((n) => used.has(n.id));
+    const middle = flowUsed.filter((n) => n.type !== "logic.input" && n.type !== "logic.output");
+    if (middle.length !== 1 || flowUsed.filter((n) => n.type === "logic.input").length !== 1) return undefined;
+    const a = middle[0];
+    return isAgentType(a.type) && a.type !== "agent.multi" && a.type !== "agent.sub" ? a : undefined;
+  })();
+  /** Persistence options for the agent that is the whole app. */
+  const persistence = (a: WorkflowNode) => {
+    if (singleAgent?.id !== a.id) return "";
+    const out: string[] = [];
+    if (checkpointer) out.push(`\n  checkpointer: ${checkpointer},`);
+    if (store && !(usesStore(a) && a.type !== "agent.deep")) out.push(`\n  store: ${store},`);
+    if (out.length) needs.memory = true;
+    return out.join("");
+  };
+
   let deepImports = false;
   for (const a of agentNodes) {
     const model = modelOf(a);
@@ -792,7 +814,7 @@ export const ${name} = [
       const mw = middlewareFor(a);
       const structured = (cfg<ParamDef[]>(a, "structured", []) ?? []).filter((f) => f.name);
       aLines.push(
-        `// ${a.data.label}: planning, files, sub-agents${skillPaths.length ? ", skills" : ""}${memoryFiles.length ? ", memory" : ""}\nexport const ${varName} = createDeepAgent({\n  name: ${str(name)},\n  model: ${model ?? missingModel},\n  systemPrompt: ${promptOf(a, { inlineSkills: !skillPaths.length })},\n  tools: [${refs.join(", ")}],${subSpecs.length ? `\n  subagents: [\n    ${subSpecs.join(",\n    ")},\n  ],` : ""}${backend ? `\n  backend: ${backend},` : ""}${skillPaths.length ? `\n  skills: ${JSON.stringify(skillPaths)},` : ""}${memoryFiles.length ? `\n  memory: ${JSON.stringify(memoryFiles)},` : ""}${protectedPaths.length ? `\n  permissions: [{ operations: ["write"], paths: ${JSON.stringify(protectedPaths)}, mode: "deny" }],` : ""}${mw.length ? `\n  middleware: [\n    ${mw.map((m) => indent(m, 4).trim()).join(",\n    ")},\n  ],` : ""}${deepInterruptOn(a)}${structured.length ? `\n  responseFormat: ${indent(zodFor(structured), 2).trim()},` : ""}\n});`,
+        `// ${a.data.label}: planning, files, sub-agents${skillPaths.length ? ", skills" : ""}${memoryFiles.length ? ", memory" : ""}\nexport const ${varName} = createDeepAgent({\n  name: ${str(name)},\n  model: ${model ?? missingModel},\n  systemPrompt: ${promptOf(a, { inlineSkills: !skillPaths.length })},\n  tools: [${refs.join(", ")}],${subSpecs.length ? `\n  subagents: [\n    ${subSpecs.join(",\n    ")},\n  ],` : ""}${backend ? `\n  backend: ${backend},` : ""}${skillPaths.length ? `\n  skills: ${JSON.stringify(skillPaths)},` : ""}${memoryFiles.length ? `\n  memory: ${JSON.stringify(memoryFiles)},` : ""}${protectedPaths.length ? `\n  permissions: [{ operations: ["write"], paths: ${JSON.stringify(protectedPaths)}, mode: "deny" }],` : ""}${mw.length ? `\n  middleware: [\n    ${mw.map((m) => indent(m, 4).trim()).join(",\n    ")},\n  ],` : ""}${deepInterruptOn(a)}${structured.length ? `\n  responseFormat: ${indent(zodFor(structured), 2).trim()},` : ""}${persistence(a)}\n});`,
       );
       if (structured.length) aImports.addRaw(`import * as z from "zod";`);
       continue;
@@ -818,7 +840,7 @@ export const ${name} = [
     const structuredFields = (cfg<ParamDef[]>(a, "structured", []) ?? []).filter((f) => f.name);
     if (structuredFields.length) aImports.addRaw(`import * as z from "zod";`);
     aLines.push(
-      `// ${a.data.label}${a.type === "agent.supervisor" ? ": delegates to sub-agents exposed as tools" : ""}\nexport const ${varName} = createAgent({\n  name: ${str(name)},\n  model: ${model ?? missingModel},\n  tools: [${toolList.length > 1 || toolList.some((t) => t.includes("\n")) ? `\n    ${toolList.join(",\n    ")},\n  ` : toolList.join("")}],\n  systemPrompt: ${promptOf(a, { inlineSkills: true })},${mw.length ? `\n  middleware: [\n    ${mw.map((m) => indent(m, 4).trim()).join(",\n    ")},\n  ],` : ""}${usesStore(a) && store ? `\n  store: ${store},` : ""}${structuredFields.length ? `\n  responseFormat: ${indent(zodFor(structuredFields), 2).trim()},` : ""}\n});`,
+      `// ${a.data.label}${a.type === "agent.supervisor" ? ": delegates to sub-agents exposed as tools" : ""}\nexport const ${varName} = createAgent({\n  name: ${str(name)},\n  model: ${model ?? missingModel},\n  tools: [${toolList.length > 1 || toolList.some((t) => t.includes("\n")) ? `\n    ${toolList.join(",\n    ")},\n  ` : toolList.join("")}],\n  systemPrompt: ${promptOf(a, { inlineSkills: true })},${mw.length ? `\n  middleware: [\n    ${mw.map((m) => indent(m, 4).trim()).join(",\n    ")},\n  ],` : ""}${usesStore(a) && store ? `\n  store: ${store},` : ""}${structuredFields.length ? `\n  responseFormat: ${indent(zodFor(structuredFields), 2).trim()},` : ""}${persistence(a)}\n});`,
     );
   }
   if (deepImports) aImports.add("deepagents", "createDeepAgent");
@@ -1083,7 +1105,7 @@ ${N(fn)} async (state) => {
     }
   }
   const compileOpts = [checkpointer && `checkpointer: ${checkpointer}`, store && `store: ${store}`].filter(Boolean);
-  graphHelpers.forEach((h) => {
+  if (!singleAgent) graphHelpers.forEach((h) => {
     helpersUsed.add(h);
     gImports.add("./lib/helpers.js", h);
   });
@@ -1094,7 +1116,15 @@ ${N(fn)} async (state) => {
   if (needsGraph.aiMessage) gImports.add("@langchain/core/messages", "AIMessage");
   if (usesModels) gImports.addRaw(`import * as models from "./models.js";`);
   if (compileOpts.length) gImports.addRaw(`import * as memory from "./memory.js";`);
-  const graphFile = `${gImports}
+  const graphFile = singleAgent
+    ? `import { ${v(singleAgent, "_agent")} } from "./agents.js";
+
+// ${singleAgent.data.label} is the whole app: ${singleAgent.type === "agent.deep" ? "createDeepAgent" : "createAgent"} already returns a
+// compiled LangGraph graph (invoke, stream, threads, interrupts), so it is
+// exported as is — no extra StateGraph around it.
+export const graph = ${v(singleAgent, "_agent")};
+`
+    : `${gImports}
 
 // Shared state for every node in the workflow.
 const State = new StateSchema({
@@ -1313,6 +1343,197 @@ http
 `;
   }
 
+  // ── production HTTP API (Hono)
+  deps.add("hono").add("@hono/node-server");
+  // The API runs TypeScript directly with tsx, so it is needed at runtime.
+  if (ts) {
+    devDeps.delete("tsx");
+    deps.add("tsx");
+  }
+  const canResume = hasApproval && !!checkpointer;
+  const serverFile = `import "dotenv/config";
+import { randomUUID } from "node:crypto";
+import { Hono } from "hono";
+import { cors } from "hono/cors";
+import { bearerAuth } from "hono/bearer-auth";
+import { bodyLimit } from "hono/body-limit";
+import { HTTPException } from "hono/http-exception";
+import { streamSSE } from "hono/streaming";
+import { serve } from "@hono/node-server";
+import * as z from "zod";
+${canResume ? 'import { Command } from "@langchain/langgraph";\n' : ""}import { graph } from "./graph.js";
+${mcpServers.length ? 'import { mcp } from "./mcp.js";\n' : ""}
+// Production HTTP API for ${project.name.replace(/\n/g, " ")}.
+//   GET  /health                 liveness probe
+//   POST /v1/invoke              run to completion, JSON response
+//   POST /v1/stream              Server-Sent Events: tokens, tool calls, result${checkpointer ? "\n//   GET  /v1/threads/:id         conversation history of a thread" : ""}${canResume ? "\n//   POST /v1/resume              answer an approval and continue" : ""}
+// Set API_KEY to require "Authorization: Bearer <API_KEY>" on /v1 routes.
+
+${ts ? `type Msg = {
+  type?: string;
+  text?: string;
+  content?: unknown;
+  tool_calls?: { id?: string; name: string; args: unknown }[];
+  tool_call_id?: string;
+  name?: string;
+  status?: string;
+  _getType?: () => string;
+};
+type RunConfig = Record<string, unknown>;
+/** The parts of the compiled graph this server uses. */
+type Agent = {
+  invoke(input: unknown, config?: RunConfig): Promise<Record<string, unknown>>;
+  stream(input: unknown, config?: RunConfig): Promise<AsyncIterable<unknown>>;
+  getState(config: RunConfig): Promise<{ values: Record<string, unknown>; next: readonly string[] }>;
+};
+
+` : ""}const agent = graph${T(" as unknown as Agent")};
+const PORT = Number(process.env.PORT ?? 8000);
+const API_KEY = process.env.API_KEY;
+const RECURSION_LIMIT = Number(process.env.RECURSION_LIMIT ?? 50);
+
+const ChatRequest = z
+  .object({
+    message: z.string().min(1).max(100_000).optional(),
+    messages: z
+      .array(z.object({ role: z.enum(["user", "assistant", "system"]), content: z.string().max(100_000) }))
+      .max(200)
+      .optional(),
+    thread_id: z.string().min(1).max(200).optional(),
+  })
+  .refine((b) => b.message || b.messages?.length, { message: "Send a message (or a messages array)." });
+${canResume ? `const ResumeRequest = z.object({ thread_id: z.string().min(1).max(200), resume: z.unknown() });\n` : ""}
+const inputFor = (body${T(": z.infer<typeof ChatRequest>")}) => ({ messages: body.messages ?? [{ role: "user", content: body.message }] });
+const configFor = (threadId${T(": string")}) => ({ configurable: { thread_id: threadId }, recursionLimit: RECURSION_LIMIT });
+const typeOf = (m${T(": Msg")}) => (typeof m._getType === "function" ? m._getType() : m.type) ?? "";
+const textOf = (m${T("?: Msg")}) => (!m ? "" : typeof m.text === "string" ? m.text : typeof m.content === "string" ? m.content : "");
+
+/** The useful parts of a finished run. */
+function summarize(result${T(": Record<string, unknown>")}, threadId${T(": string")}) {
+  const messages = (result.messages ?? [])${T(" as Msg[]")};
+  const interrupts = result.__interrupt__${T(" as { value: unknown }[] | undefined")};
+  return {
+    thread_id: threadId,
+    output: textOf(messages.at(-1)),
+    ...(result.structuredResponse ? { structured: result.structuredResponse } : {}),
+    ...(interrupts?.length ? { interrupt: interrupts[0].value } : {}),
+  };
+}
+
+const app = new Hono();
+app.use("*", cors({ origin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(",") : "*" }));
+app.use("*", bodyLimit({ maxSize: 2 * 1024 * 1024, onError: (c) => c.json({ error: "Request body is too large." }, 413) }));
+if (API_KEY) app.use("/v1/*", bearerAuth({ token: API_KEY }));
+else console.warn("API_KEY is not set: anyone who can reach this server can use the API.");
+
+app.get("/health", (c) => c.json({ status: "ok" }));
+
+app.post("/v1/invoke", async (c) => {
+  const parsed = ChatRequest.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid request." }, 400);
+  const threadId = parsed.data.thread_id ?? randomUUID();
+  const result = await agent.invoke(inputFor(parsed.data), { ...configFor(threadId), signal: c.req.raw.signal });
+  return c.json(summarize(result, threadId));
+});
+
+app.post("/v1/stream", async (c) => {
+  const parsed = ChatRequest.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid request." }, 400);
+  const body = parsed.data;
+  const threadId = body.thread_id ?? randomUUID();
+  return streamSSE(
+    c,
+    async (sse) => {
+      const send = (event${T(": string")}, data${T(": unknown")}) => sse.writeSSE({ event, data: JSON.stringify(data) });
+      await send("start", { thread_id: threadId });
+      let output = "";
+      const stream = await agent.stream(inputFor(body), { ...configFor(threadId), streamMode: ["messages", "updates"], signal: c.req.raw.signal });
+      for await (const chunk of stream) {
+        if (!Array.isArray(chunk) || chunk.length !== 2) continue;
+        const [mode, payload] = chunk${T(" as [string, unknown]")};
+        if (mode === "messages") {
+          // LLM tokens as they are generated.
+          const [msg] = payload${T(" as [Msg]")};
+          const t = typeOf(msg);
+          if ((t === "ai" || t === "AIMessageChunk") && textOf(msg)) await send("token", { text: textOf(msg) });
+          continue;
+        }
+        // Completed steps: tool calls, tool results, interrupts and structured output.
+        for (const [key, update] of Object.entries((payload ?? {})${T(" as Record<string, unknown>")})) {
+          if (key === "__interrupt__") {
+            await send("interrupt", { value: (update${T(" as { value: unknown }[]")})[0]?.value });
+            continue;
+          }
+          const u = update${T(" as { messages?: Msg[]; structuredResponse?: unknown } | null")};
+          if (u?.structuredResponse) await send("structured", u.structuredResponse);
+          for (const m of Array.isArray(u?.messages) ? u.messages : []) {
+            const t = typeOf(m);
+            if (t === "ai") {
+              for (const call of m.tool_calls ?? []) await send("tool_start", { id: call.id, name: call.name, args: call.args });
+              if (!m.tool_calls?.length && textOf(m)) output = textOf(m);
+            } else if (t === "tool") {
+              await send("tool_end", { id: m.tool_call_id, name: m.name, output: textOf(m).slice(0, 20_000), error: m.status === "error" });
+            }
+          }
+        }
+      }
+      await send("done", { thread_id: threadId, output });
+    },
+    async (err, sse) => {
+      console.error(err);
+      await sse.writeSSE({ event: "error", data: JSON.stringify({ error: "The agent failed. See the server logs." }) });
+    },
+  );
+});
+${checkpointer ? `
+app.get("/v1/threads/:id", async (c) => {
+  const threadId = c.req.param("id");
+  const state = await agent.getState(configFor(threadId));
+  const messages = (state.values.messages ?? [])${T(" as Msg[]")};
+  return c.json({ thread_id: threadId, messages: messages.map((m) => ({ role: typeOf(m), content: textOf(m) })), pending: state.next });
+});
+` : ""}${canResume ? `
+// Continue a run that paused for approval. For tool approvals send
+// { "resume": { "decisions": [{ "type": "approve" }] } }; for a Human
+// Approval step send { "resume": "yes" } or { "resume": "no" }.
+app.post("/v1/resume", async (c) => {
+  const parsed = ResumeRequest.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid request." }, 400);
+  const result = await agent.invoke(new Command({ resume: parsed.data.resume }), configFor(parsed.data.thread_id));
+  return c.json(summarize(result, parsed.data.thread_id));
+});
+` : ""}
+app.notFound((c) => c.json({ error: "Not found" }, 404));
+app.onError((err, c) => {
+  // Auth and body-limit errors carry their own response (401, 413, …).
+  if (err instanceof HTTPException) return err.getResponse();
+  console.error(err);
+  return c.json({ error: "Internal server error" }, 500);
+});
+
+const server = serve({ fetch: app.fetch, port: PORT }, (info) => console.log("API listening on http://localhost:" + info.port));
+
+// Finish in-flight requests, then exit (Docker, Kubernetes and most hosts send SIGTERM).
+function shutdown() {
+  server.close(async () => {
+${mcpServers.length ? "    await mcp.close();\n" : ""}    process.exit(0);
+  });
+  setTimeout(() => process.exit(1), 10_000).unref();
+}
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
+`;
+  const dockerfile = `FROM node:22-slim
+WORKDIR /app
+ENV NODE_ENV=production
+COPY package*.json ./
+RUN npm install --no-audit --no-fund
+COPY . .
+EXPOSE 8000
+USER node
+CMD ["npm", "run", "serve"]
+`;
+
   // ── helpers
   const helperFns: Record<string, string> = {
     env: `/** Replaces \${VAR} with process.env.VAR so secrets stay out of code. */
@@ -1430,6 +1651,7 @@ export async function loadDocuments({ files = [], urls = [] }${T(": { files?: st
       description: project.description || `${project.name} — exported from AgentsKit`,
       scripts: {
         ...(ts ? { start: "tsx src/index.ts" } : { start: "node src/index.js" }),
+        serve: ts ? "tsx src/server.ts" : "node src/server.js",
         ...(voice ? { voice: ts ? "tsx src/voice-server.ts" : "node src/voice-server.js" } : {}),
         // LangGraph Studio + local Agent Server (https://docs.langchain.com/langsmith/cli)
         studio: "npx @langchain/langgraph-cli dev",
@@ -1461,7 +1683,7 @@ export async function loadDocuments({ files = [], urls = [] }${T(": { files?: st
     2,
   );
   const envVars = [...env.entries()].map(([name, description]) => ({ name, description }));
-  const envExample = `# Copy to .env and fill in. Never commit real keys.\n${envVars.map((e) => `# ${e.description}\n${e.name}=`).join("\n")}\n${checkpointer ? "\n# Optional: continue a specific conversation thread\n# THREAD_ID=default\n" : ""}${nodes.some((n) => n.type === "tool.composio") ? "\n# Optional: whose connected apps Composio uses (your signed-in user's ID)\n# COMPOSIO_USER_ID=default\n" : ""}\n# Optional: LangSmith tracing — every model call, tool call and token, per run\n# LANGSMITH_TRACING=true\n# LANGSMITH_API_KEY=\n# LANGSMITH_PROJECT=${toIdent(project.name, "agent").replace(/_/g, "-")}\n`;
+  const envExample = `# Copy to .env and fill in. Never commit real keys.\n${envVars.map((e) => `# ${e.description}\n${e.name}=`).join("\n")}\n${checkpointer ? "\n# Optional: continue a specific conversation thread\n# THREAD_ID=default\n" : ""}${nodes.some((n) => n.type === "tool.composio") ? "\n# Optional: whose connected apps Composio uses (your signed-in user's ID)\n# COMPOSIO_USER_ID=default\n" : ""}\n# API server (npm run serve)\n# API_KEY=choose-a-long-random-secret\n# PORT=8000\n# CORS_ORIGIN=https://your-app.example.com\n\n# Optional: LangSmith tracing — every model call, tool call and token, per run\n# LANGSMITH_TRACING=true\n# LANGSMITH_API_KEY=\n# LANGSMITH_PROJECT=${toIdent(project.name, "agent").replace(/_/g, "-")}\n`;
   const langgraphJson = JSON.stringify({ node_version: "20", dependencies: ["."], graphs: { agent: `./src/graph.${ext}:graph` }, env: ".env" }, null, 2);
 
   const src = (name: string) => `src/${name}.${ext}`;
@@ -1475,6 +1697,8 @@ export async function loadDocuments({ files = [], urls = [] }${T(": { files?: st
   if (mcpFile) files.push({ path: src("mcp"), content: mcpFile, language: lang });
   if (knowledgeFile) files.push({ path: src("knowledge"), content: knowledgeFile, language: lang });
   if (memNodes.length) files.push({ path: src("memory"), content: memoryFile, language: lang });
+  files.push({ path: src("server"), content: serverFile, language: lang });
+  files.push({ path: "Dockerfile", content: dockerfile, language: "text" }, { path: ".dockerignore", content: "node_modules\n.env\n.git\n", language: "text" });
   if (voice) files.push({ path: src("voice"), content: voiceFile, language: lang }, { path: src("voice-server"), content: voiceServerFile, language: lang });
   if (helpersFile) files.push({ path: `src/lib/helpers.${ext}`, content: helpersFile, language: lang });
   files.push(...skillFiles, ...dataFiles);
@@ -1532,6 +1756,7 @@ function readme(
   const ext = extra.ts ? "ts" : "js";
   const desc: Record<string, string> = {
     [`src/index.${ext}`]: "Command-line entry point",
+    [`src/server.${ext}`]: "Production HTTP API: invoke, streaming (SSE), threads",
     [`src/graph.${ext}`]: "LangGraph StateGraph — nodes, edges and routing",
     [`src/agents.${ext}`]: "Agent definitions (createAgent / createDeepAgent)",
     [`src/models.${ext}`]: "Chat model configuration",
@@ -1565,6 +1790,28 @@ ${envVars.length ? `\n### Environment variables\n\n| Variable | Purpose |\n| ---
 npm start -- "your question here"
 \`\`\`
 ${extra.voice ? "\n### Voice\n\n```bash\nnpm run voice\n```\n\nOpens a push-to-talk page on http://localhost:3000. Speech is transcribed, sent through the workflow and the answer is spoken back. Apps can also `POST /voice` with raw audio and get MP3 back.\n" : ""}${extra.ts ? "\nType-check with `npm run typecheck`.\n" : ""}${extra.hasApproval ? "\nThe workflow pauses at the Human Approval step and asks for a yes/no answer in the terminal.\n" : ""}
+## Production API
+
+\`npm run serve\` starts an HTTP API (Hono) on port 8000.
+
+| Route | What it does |
+| --- | --- |
+| \`GET /health\` | Liveness probe |
+| \`POST /v1/invoke\` | Runs the agent and returns \`{ thread_id, output, structured?, interrupt? }\` |
+| \`POST /v1/stream\` | Server-Sent Events: \`token\`, \`tool_start\`, \`tool_end\`, \`structured\`, \`interrupt\`, \`done\` |
+| \`GET /v1/threads/:id\` | Conversation history (when the workflow has checkpoint memory) |
+| \`POST /v1/resume\` | Answers an approval and continues (when the workflow has approvals) |
+
+\`\`\`bash
+curl -X POST http://localhost:8000/v1/invoke \\
+  -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json" \\
+  -d '{"message": "Hello!", "thread_id": "user-42"}'
+\`\`\`
+
+Reuse a \`thread_id\` to continue a conversation. Set \`API_KEY\` to require a bearer token, \`CORS_ORIGIN\` to allow your web app, and swap the in-memory checkpointer for Postgres (the Persistent Memory component) before running more than one instance.
+
+**Docker.** \`docker build -t agent . && docker run -p 8000:8000 --env-file .env agent\`
+
 ## Observe & deploy
 
 **Tracing.** Set \`LANGSMITH_TRACING=true\` and \`LANGSMITH_API_KEY\` in \`.env\` to see every run in [LangSmith](https://smith.langchain.com): model calls, tool calls, tokens, latency and errors.

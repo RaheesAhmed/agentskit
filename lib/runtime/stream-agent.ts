@@ -79,7 +79,7 @@ export async function streamAgent(agent: StreamableAgent, messages: unknown[], c
             streamedSinceStep = "";
           } else if (t === "tool") {
             const id = m.tool_call_id ?? "";
-            h.onToolEnd({ id, name: started.get(id) ?? m.name ?? "tool", output: textOf(m).slice(0, 2000), error: m.status === "error" });
+            h.onToolEnd({ id, name: started.get(id) ?? m.name ?? "tool", output: textOf(m).slice(0, 20_000), error: m.status === "error" });
           }
         }
       }

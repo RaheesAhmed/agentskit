@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { ChevronRight, Copy, Trash2, Plus, Info, AlertTriangle, AlertCircle, CheckCircle2, ArrowUpRight } from "lucide-react";
-import { useBuilder, type AkNode } from "@/lib/builder/store";
+import { useBuilder, type AkNode, type NodeRun, type ToolActivity } from "@/lib/builder/store";
 import { getComponent, categoryOf, COMPONENTS } from "@/lib/workflow/registry";
 import type { ComponentDef, PortDef } from "@/lib/workflow/types";
 import { FieldEditor } from "./fields";
@@ -172,12 +172,22 @@ function NodeInspector({ node, validation, onFocusNode }: { node: AkNode; valida
   const basic = visible.filter((f) => !f.advanced);
   const advanced = visible.filter((f) => f.advanced);
   const issues = validation.issues.filter((i) => i.nodeId === node.id);
+  const run = useBuilder((s) => s.runs[node.id]);
+  const allRuns = useBuilder((s) => s.runs);
+  // Tool components: show the calls agents made to this tool.
+  const toolName = def.provides === "tool" ? String(cfg.name ?? "") : "";
+  const toolCalls = toolName
+    ? Object.values(allRuns).flatMap((r) => (r.tools ?? []).filter((t) => t.name === toolName || t.name.endsWith(`_${toolName}`)))
+    : [];
+  const hasOutput = !!run || toolCalls.length > 0;
+  const [tab, setTab] = useState<"configure" | "output">(hasOutput ? "output" : "configure");
+  const view = hasOutput ? tab : "configure";
 
   return (
     <div className="pb-8">
       <div className="border-b border-line p-4">
         <div className="flex items-start gap-3">
-          <div className="grid size-9 shrink-0 place-items-center rounded-[10px] text-white" style={{ background: cat.color }}>
+          <div className={cn("grid size-9 shrink-0 place-items-center rounded-lg border border-line bg-subtle", def.category === "agents" ? "text-accent" : "text-muted")}>
             <NodeIcon name={def.icon} className="size-[18px]" />
           </div>
           <div className="min-w-0 flex-1">
@@ -187,7 +197,7 @@ function NodeInspector({ node, validation, onFocusNode }: { node: AkNode; valida
               aria-label="Component label"
               className="-mx-1 w-full rounded-md bg-transparent px-1 text-[15px] font-semibold hover:bg-hover focus:bg-subtle focus:outline-none"
             />
-            <div className="text-[12px] font-medium" style={{ color: cat.color }}>
+            <div className="text-[12px] text-faint">
               {cat.label} · {def.label}
             </div>
           </div>
@@ -207,6 +217,25 @@ function NodeInspector({ node, validation, onFocusNode }: { node: AkNode; valida
         )}
       </div>
 
+      {hasOutput && (
+        <div className="flex gap-1 border-b border-line px-4 py-2" role="tablist">
+          {(["output", "configure"] as const).map((t) => (
+            <button
+              key={t}
+              role="tab"
+              aria-selected={view === t}
+              onClick={() => setTab(t)}
+              className={cn("rounded-md px-2.5 py-1 text-[12.5px] font-medium capitalize transition-colors", view === t ? "bg-hover text-fg" : "text-muted hover:text-fg")}
+            >
+              {t === "output" ? "Run output" : "Configure"}
+            </button>
+          ))}
+        </div>
+      )}
+      {view === "output" ? (
+        <RunOutput run={run} toolCalls={toolCalls} />
+      ) : (
+      <>
       {def.slots && def.slots.length > 0 && <Connections node={node} slots={def.slots} onFocusNode={onFocusNode} />}
 
       {usesTemplates && <PlaceholderHint variables={variables} />}
@@ -239,6 +268,9 @@ function NodeInspector({ node, validation, onFocusNode }: { node: AkNode; valida
         <p className="text-[12.5px] leading-relaxed text-muted">{def.usage}</p>
       </div>
 
+      </>
+      )}
+
       <div className="flex gap-2 p-4">
         <Button size="sm" variant="outline" onClick={() => duplicate([node.id])}>
           <Copy /> Duplicate
@@ -247,6 +279,81 @@ function NodeInspector({ node, validation, onFocusNode }: { node: AkNode; valida
           <Trash2 /> Delete
         </Button>
       </div>
+    </div>
+  );
+}
+
+/** What a step received and produced in the last test run, including tool calls. */
+function RunOutput({ run, toolCalls }: { run?: NodeRun; toolCalls: ToolActivity[] }) {
+  const tools = run?.tools?.length ? run.tools : toolCalls;
+  const status = run?.status;
+  return (
+    <div className="space-y-4 border-b border-line p-4">
+      {run && (
+        <div className="flex items-center justify-between text-[12px]">
+          <span className={cn("inline-flex items-center gap-1.5 font-medium", status === "error" ? "text-err" : status === "success" ? "text-ok" : "text-muted")}>
+            {status === "error" ? <AlertCircle className="size-3.5" /> : <CheckCircle2 className="size-3.5" />}
+            {status === "success" ? "Completed" : status === "running" ? "Running…" : status === "waiting" ? "Waiting for approval" : status === "skipped" ? "Skipped" : "Failed"}
+          </span>
+          {run.durationMs !== undefined && <span className="font-mono text-faint">{(run.durationMs / 1000).toFixed(2)}s</span>}
+        </div>
+      )}
+      {run?.detail && <p className="text-[12px] text-muted">{run.detail}</p>}
+      {run?.error && <Block label="Error" text={run.error} tone="err" />}
+      {run?.input !== undefined && run.input !== "" && <Block label="Input" text={run.input} />}
+      {(run?.output || run?.live) && <Block label="Output" text={run.output ?? run.live ?? ""} />}
+      {tools.length > 0 && (
+        <div>
+          <div className="mb-1.5 text-[11px] font-semibold tracking-wide text-faint uppercase">Tool calls ({tools.length})</div>
+          <div className="space-y-2">
+            {tools.map((t, i) => (
+              <details key={`${t.callId}-${i}`} className="group rounded-lg border border-line bg-bg" open={tools.length <= 2}>
+                <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-[12.5px]">
+                  <ChevronRight className="size-3.5 text-faint transition-transform group-open:rotate-90" />
+                  <span className="font-mono">{t.name}</span>
+                  {t.source && <span className="text-[11px] text-faint">via {t.source}</span>}
+                  <span className={cn("ml-auto text-[11px]", t.status === "error" ? "text-err" : "text-faint")}>{t.status === "running" ? "running" : t.status === "error" ? "error" : "done"}</span>
+                </summary>
+                <div className="space-y-2 border-t border-line px-3 py-2.5">
+                  <Block label="Arguments" text={pretty(t.args)} mono />
+                  {t.output !== undefined && <Block label="Result" text={pretty(t.output)} mono />}
+                </div>
+              </details>
+            ))}
+          </div>
+        </div>
+      )}
+      {!run && !tools.length && <p className="text-[12.5px] text-muted">Run the workflow to see what this step does.</p>}
+    </div>
+  );
+}
+
+const pretty = (text: string) => {
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2);
+  } catch {
+    return text;
+  }
+};
+
+function Block({ label, text, mono, tone }: { label: string; text: string; mono?: boolean; tone?: "err" }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div>
+      <div className="mb-1 flex items-center justify-between">
+        <span className="text-[11px] font-semibold tracking-wide text-faint uppercase">{label}</span>
+        <button
+          onClick={() => {
+            void navigator.clipboard.writeText(text);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1200);
+          }}
+          className="text-[11px] text-faint hover:text-fg"
+        >
+          {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
+      <pre className={cn("max-h-72 overflow-auto rounded-lg border border-line bg-bg p-2.5 text-[12px] leading-relaxed break-words whitespace-pre-wrap", mono ? "font-mono text-[11.5px]" : "font-sans", tone === "err" ? "text-err" : "text-fg")}>{text || "—"}</pre>
     </div>
   );
 }
