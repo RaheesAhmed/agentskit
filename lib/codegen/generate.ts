@@ -174,6 +174,9 @@ export function generateProject(input: Project, opts: GenerateOptions = {}): Gen
     const retries = m.data.config.maxRetries;
     if (retries !== "" && retries !== undefined && Number(retries) !== 6) o.push(`maxRetries: ${Number(retries)}`);
     if (m.data.config.timeout) o.push(`timeout: ${Number(m.data.config.timeout)}`);
+    if (m.data.config.maxConcurrency) o.push(`maxConcurrency: ${Number(m.data.config.maxConcurrency)}`);
+    // Identical prompts return the stored answer (in-memory; swap for a Redis cache to share it).
+    if (m.data.config.cache) o.push(`cache: true`);
     if (provider === "ollama" && m.data.config.baseUrl) o.push(`baseUrl: ${str(m.data.config.baseUrl)}`);
     const id = provider === "custom" ? name : `${provider}:${name}`;
     modelLines.push(`// ${m.data.label}\nexport const ${v(m, "_model")} = await initChatModel(${str(id)}${o.length ? `, {\n${o.map((x) => `  ${x},`).join("\n")}\n}` : ""});`);
@@ -555,6 +558,13 @@ export const ${name} = [
       const only = s.type === "mcp.server" ? (cfg<string[]>(s, "toolFilter", []) ?? []) : [];
       refs.push(`...mcpTools(${str(serverName(s))}${only.length ? `, ${JSON.stringify(only)}` : ""})`);
     }
+    // Long-term memory: tools that save and search the LangGraph store.
+    if (g.slot(n.id, "memory").some((m) => m.type === "memory.longTerm")) {
+      helpersUsed.add("memoryTools");
+      aImports.add("./lib/helpers.js", "memoryTools");
+      needs.memory = true;
+      refs.push("...memoryTools(memory.STORE_NAMESPACE)");
+    }
     return refs;
   };
 
@@ -639,6 +649,10 @@ export const ${name} = [
         env.set("OPENAI_API_KEY", "OpenAI API key (moderation)");
         deps.add("@langchain/openai");
         return `openAIModerationMiddleware({ model: "gpt-5.4-mini", checkInput: ${!!c.checkInput}, checkOutput: ${!!c.checkOutput}, checkToolResults: ${!!c.checkToolResults}, exitBehavior: ${str(c.exitBehavior || "end")} })`;
+      case "middleware.rateLimit":
+        helpersUsed.add("rateLimitMiddleware");
+        aImports.add("./lib/helpers.js", "rateLimitMiddleware");
+        return `rateLimitMiddleware(${Math.max(1, Number(c.perMinute) || 30)})`;
       case "middleware.modelCallLimit":
         L("modelCallLimitMiddleware");
         return `modelCallLimitMiddleware(${obj({ runLimit: num(c.runLimit), threadLimit: num(c.threadLimit), exitBehavior: c.exitBehavior || "end" })})`;
@@ -754,12 +768,19 @@ export const ${name} = [
     const a = middle[0];
     return isAgentType(a.type) && a.type !== "agent.multi" && a.type !== "agent.sub" ? a : undefined;
   })();
+  /** A DeepAgent's store, when it or one of its sub-agents uses long-term memory. */
+  const deepStore = (a: WorkflowNode) => {
+    if (!store || !(usesStore(a) || g.slot(a.id, "agents").some(usesStore))) return "";
+    needs.memory = true;
+    return `\n  store: ${store},`;
+  };
   /** Persistence options for the agent that is the whole app. */
   const persistence = (a: WorkflowNode) => {
     if (singleAgent?.id !== a.id) return "";
     const out: string[] = [];
     if (checkpointer) out.push(`\n  checkpointer: ${checkpointer},`);
-    if (store && !(usesStore(a) && a.type !== "agent.deep")) out.push(`\n  store: ${store},`);
+    const hasStore = a.type === "agent.deep" ? !!deepStore(a) : usesStore(a);
+    if (store && !hasStore) out.push(`\n  store: ${store},`);
     if (out.length) needs.memory = true;
     return out.join("");
   };
@@ -814,7 +835,7 @@ export const ${name} = [
       const mw = middlewareFor(a);
       const structured = (cfg<ParamDef[]>(a, "structured", []) ?? []).filter((f) => f.name);
       aLines.push(
-        `// ${a.data.label}: planning, files, sub-agents${skillPaths.length ? ", skills" : ""}${memoryFiles.length ? ", memory" : ""}\nexport const ${varName} = createDeepAgent({\n  name: ${str(name)},\n  model: ${model ?? missingModel},\n  systemPrompt: ${promptOf(a, { inlineSkills: !skillPaths.length })},\n  tools: [${refs.join(", ")}],${subSpecs.length ? `\n  subagents: [\n    ${subSpecs.join(",\n    ")},\n  ],` : ""}${backend ? `\n  backend: ${backend},` : ""}${skillPaths.length ? `\n  skills: ${JSON.stringify(skillPaths)},` : ""}${memoryFiles.length ? `\n  memory: ${JSON.stringify(memoryFiles)},` : ""}${protectedPaths.length ? `\n  permissions: [{ operations: ["write"], paths: ${JSON.stringify(protectedPaths)}, mode: "deny" }],` : ""}${mw.length ? `\n  middleware: [\n    ${mw.map((m) => indent(m, 4).trim()).join(",\n    ")},\n  ],` : ""}${deepInterruptOn(a)}${structured.length ? `\n  responseFormat: ${indent(zodFor(structured), 2).trim()},` : ""}${persistence(a)}\n});`,
+        `// ${a.data.label}: planning, files, sub-agents${skillPaths.length ? ", skills" : ""}${memoryFiles.length ? ", memory" : ""}\nexport const ${varName} = createDeepAgent({\n  name: ${str(name)},\n  model: ${model ?? missingModel},\n  systemPrompt: ${promptOf(a, { inlineSkills: !skillPaths.length })},\n  tools: [${refs.join(", ")}],${subSpecs.length ? `\n  subagents: [\n    ${subSpecs.join(",\n    ")},\n  ],` : ""}${backend ? `\n  backend: ${backend},` : ""}${deepStore(a)}${skillPaths.length ? `\n  skills: ${JSON.stringify(skillPaths)},` : ""}${memoryFiles.length ? `\n  memory: ${JSON.stringify(memoryFiles)},` : ""}${protectedPaths.length ? `\n  permissions: [{ operations: ["write"], paths: ${JSON.stringify(protectedPaths)}, mode: "deny" }],` : ""}${mw.length ? `\n  middleware: [\n    ${mw.map((m) => indent(m, 4).trim()).join(",\n    ")},\n  ],` : ""}${deepInterruptOn(a)}${structured.length ? `\n  responseFormat: ${indent(zodFor(structured), 2).trim()},` : ""}${persistence(a)}\n});`,
       );
       if (structured.length) aImports.addRaw(`import * as z from "zod";`);
       continue;
@@ -1401,11 +1422,13 @@ const ChatRequest = z
       .max(200)
       .optional(),
     thread_id: z.string().min(1).max(200).optional(),
+    // Scopes long-term memory to a user.
+    user_id: z.string().min(1).max(200).optional(),
   })
   .refine((b) => b.message || b.messages?.length, { message: "Send a message (or a messages array)." });
 ${canResume ? `const ResumeRequest = z.object({ thread_id: z.string().min(1).max(200), resume: z.unknown() });\n` : ""}
 const inputFor = (body${T(": z.infer<typeof ChatRequest>")}) => ({ messages: body.messages ?? [{ role: "user", content: body.message }] });
-const configFor = (threadId${T(": string")}) => ({ configurable: { thread_id: threadId }, recursionLimit: RECURSION_LIMIT });
+const configFor = (threadId${T(": string")}, userId${T("?: string")}) => ({ configurable: { thread_id: threadId, user_id: userId ?? "default" }, recursionLimit: RECURSION_LIMIT });
 const typeOf = (m${T(": Msg")}) => (typeof m._getType === "function" ? m._getType() : m.type) ?? "";
 const textOf = (m${T("?: Msg")}) => (!m ? "" : typeof m.text === "string" ? m.text : typeof m.content === "string" ? m.content : "");
 
@@ -1433,7 +1456,7 @@ app.post("/v1/invoke", async (c) => {
   const parsed = ChatRequest.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid request." }, 400);
   const threadId = parsed.data.thread_id ?? randomUUID();
-  const result = await agent.invoke(inputFor(parsed.data), { ...configFor(threadId), signal: c.req.raw.signal });
+  const result = await agent.invoke(inputFor(parsed.data), { ...configFor(threadId, parsed.data.user_id), signal: c.req.raw.signal });
   return c.json(summarize(result, threadId));
 });
 
@@ -1451,7 +1474,7 @@ app.post("/v1/stream", async (c) => {
       // (Uses .stream() rather than streamEvents v3 so stored messages keep the
       // standard format strict providers such as Groq require.)
       const stream = await agent.stream(inputFor(body), {
-        ...configFor(threadId),
+        ...configFor(threadId, body.user_id),
         streamMode: ["messages", "updates", "tools", "custom"],
         subgraphs: true,
         signal: c.req.raw.signal,
@@ -1515,7 +1538,7 @@ app.post("/v1/events", async (c) => {
   c.header("X-Thread-Id", threadId);
   return streamSSE(c, async (sse) => {
     const stream = await agent.stream(inputFor(body), {
-      ...configFor(threadId),
+      ...configFor(threadId, body.user_id),
       streamMode: ["values", "updates", "messages", "tools", "tasks", "checkpoints", "custom"],
       subgraphs: true,
       signal: c.req.raw.signal,
@@ -1631,6 +1654,76 @@ export function render(template${T(": string")}, state${T(": { messages: BaseMes
     if (key === "last_message") return state.messages.at(-1)?.text ?? "";
     const v = values[key];
     return v === undefined || v === null ? "" : typeof v === "string" ? v : JSON.stringify(v);
+  });
+}`,
+    memoryTools: `import { tool } from "langchain";
+${ts ? 'import type { BaseStore } from "@langchain/langgraph";\nimport type { ToolRuntime } from "@langchain/core/tools";\n' : ""}import * as z from "zod";
+/** Store and namespace for the current user (config.configurable.user_id). */
+function memoryScope(runtime${T(": ToolRuntime")}, namespace${T(": string")}) {
+  const store = runtime.store${T(" as unknown as BaseStore | null")};
+  if (!store) throw new Error("Long-term memory needs a store on the agent.");
+  const user = String((runtime.config?.configurable${T(" as { user_id?: string } | undefined")})?.user_id ?? "default");
+  return { store, ns: [namespace, user] };
+}
+/** Long-term memory tools: save, search and delete facts that persist across conversations. */
+export function memoryTools(namespace${T(": string")}) {
+  const save = tool(
+    async ({ memory }, runtime${T(": ToolRuntime")}) => {
+      const { store, ns } = memoryScope(runtime, namespace);
+      const id = crypto.randomUUID().slice(0, 8);
+      await store.put(ns, id, { memory, savedAt: new Date().toISOString() });
+      return \`Saved memory \${id}.\`;
+    },
+    {
+      name: "save_memory",
+      description: "Save a durable fact about the user or task to long-term memory (preferences, names, decisions) so it is available in future conversations.",
+      schema: z.object({ memory: z.string().describe("The fact to remember, as one self-contained sentence") }),
+    },
+  );
+  const search = tool(
+    async ({ query }, runtime${T(": ToolRuntime")}) => {
+      const { store, ns } = memoryScope(runtime, namespace);
+      const items = await store.search(ns, { limit: 200 });
+      const words = query.toLowerCase().split(/\\W+/).filter((w) => w.length > 2);
+      const scored = items.map((it) => {
+        const text = String((it.value${T(" as { memory?: string }")}).memory ?? "");
+        return { id: it.key, text, score: words.filter((w) => text.toLowerCase().includes(w)).length };
+      });
+      const hits = (words.length ? scored.filter((s) => s.score > 0).sort((a, b) => b.score - a.score) : scored).slice(0, 10);
+      return hits.length ? hits.map((h) => \`- [\${h.id}] \${h.text}\`).join("\\n") : "No matching memories.";
+    },
+    {
+      name: "search_memories",
+      description: "Search long-term memory for facts saved in earlier conversations. Use it before answering questions about the user's preferences, details or past decisions.",
+      schema: z.object({ query: z.string().describe("What to look for") }),
+    },
+  );
+  const remove = tool(
+    async ({ id }, runtime${T(": ToolRuntime")}) => {
+      const { store, ns } = memoryScope(runtime, namespace);
+      await store.delete(ns, id);
+      return \`Deleted memory \${id}.\`;
+    },
+    { name: "delete_memory", description: "Delete a memory that is wrong or outdated, by the id shown in search results.", schema: z.object({ id: z.string() }) },
+  );
+  return [save, search, remove];
+}`,
+    rateLimitMiddleware: `import { createMiddleware } from "langchain";
+/** Limits model calls to perMinute in any rolling minute; extra calls wait their turn. */
+export function rateLimitMiddleware(perMinute${T(": number")}) {
+  const calls${T(": number[]")} = [];
+  return createMiddleware({
+    name: "RateLimit",
+    wrapModelCall: async (request, handler) => {
+      for (;;) {
+        const now = Date.now();
+        while (calls.length && now - calls[0] >= 60_000) calls.shift();
+        if (calls.length < perMinute) break;
+        await new Promise((resolve) => setTimeout(resolve, 60_000 - (now - calls[0]) + 10));
+      }
+      calls.push(Date.now());
+      return handler(request);
+    },
   });
 }`,
     parseValue: `/** Turns "42", "true" or JSON text into a value; anything else stays a string. */

@@ -35,6 +35,8 @@ export function runRequirements(wf: Workflow): RunRequirements {
       }
       const key = providerKeyEnv(provider, n.data.config);
       if (key) need(key, `${n.data.label} model`);
+      // Azure, Bedrock and Vertex also need their endpoint / region settings.
+      if (provider !== "custom") for (const e of info.env) if (e.name !== "AZURE_OPENAI_API_VERSION") need(e.name, `${n.data.label} model`);
       continue;
     }
     if (n.type.startsWith("prebuilt.")) {
@@ -60,6 +62,7 @@ export function runRequirements(wf: Workflow): RunRequirements {
       unsupported.push({ nodeId: n.id, label: n.data.label, reason: "stdio MCP servers need a local process. Left out of the test run.", blocking: false });
       continue;
     }
+    if (n.type === "tool.database") need(cfg(n, "connectionEnv", "DATABASE_URL") || "DATABASE_URL", `${n.data.label} (Postgres connection string)`);
     if (n.type === "tool.composio") need("COMPOSIO_API_KEY", n.data.label);
     if (n.type === "middleware.moderation") need("OPENAI_API_KEY", `${n.data.label} (moderation)`);
     if (def.availability === "export-only" || def.availability === "planned") {

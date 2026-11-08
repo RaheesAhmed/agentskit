@@ -22,6 +22,15 @@ export interface ResumeState {
   vars?: Record<string, unknown>;
   /** Nodes still waiting to run besides the approval node */
   frontier: string[];
+  /** An agent paused by tool approvals: its serialized checkpoint, to resume it. */
+  agent?: { checkpoint: string; threadId: string; count: number };
+}
+
+/** One item of a LangGraph store (long-term memory). */
+export interface MemoryItem {
+  namespace: string[];
+  key: string;
+  value: Record<string, unknown>;
 }
 
 export interface RunRequest {
@@ -33,6 +42,8 @@ export interface RunRequest {
   /** Text of uploaded documents referenced by the workflow, keyed by upload id */
   documents?: Record<string, { name: string; text: string }>;
   resume?: ResumeState;
+  /** Long-term memory items kept in the browser between test runs. */
+  memory?: MemoryItem[];
   /** Send traces to LangSmith (uses credentials.LANGSMITH_API_KEY). */
   tracing?: { project: string };
 }
@@ -60,7 +71,7 @@ export type RunEvent =
   | { type: "log"; level: "info" | "warn" | "error"; message: string; nodeId?: string }
   | { type: "interrupt"; nodeId: string; question: string; content: string; resume: Omit<ResumeState, "decision"> }
   | { type: "missing_credentials"; missing: { name: string; reason: string }[] }
-  | { type: "done"; output: string; messages: RunMessage[]; durationMs: number; vars?: Record<string, unknown> }
+  | { type: "done"; output: string; messages: RunMessage[]; durationMs: number; vars?: Record<string, unknown>; memory?: MemoryItem[] }
   | { type: "fatal"; message: string };
 
 /** Help links for credentials the test runner can ask for. */
