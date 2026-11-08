@@ -1,14 +1,15 @@
 import type { Metadata } from "next";
-import { Instrument_Sans, Geist_Mono } from "next/font/google";
+import { Poppins, Geist_Mono } from "next/font/google";
 import "@xyflow/react/dist/style.css";
 import "./globals.css";
 import { Toaster } from "@/components/ui/toast";
 
-// One typeface for the whole product; its narrow widths give headings presence.
-const sans = Instrument_Sans({
+// Poppins for the whole product.
+const sans = Poppins({
   variable: "--font-sans-family",
   subsets: ["latin"],
-  axes: ["wdth"],
+  weight: ["300", "400", "500", "600", "700"],
+  display: "swap",
 });
 
 const geistMono = Geist_Mono({

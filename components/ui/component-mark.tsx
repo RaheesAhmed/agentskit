@@ -39,7 +39,7 @@ export function ComponentMark({ def, size = "md", className }: { def: ComponentD
       aria-hidden
     >
       {mark ? (
-        <span className={cn("leading-none font-semibold tracking-[-0.03em] [font-stretch:85%]", size === "sm" ? "text-[12px]" : size === "lg" ? "text-[15px]" : "text-[13px]")}>{mark}</span>
+        <span className={cn("leading-none font-semibold tracking-[-0.03em]", size === "sm" ? "text-[12px]" : size === "lg" ? "text-[15px]" : "text-[13px]")}>{mark}</span>
       ) : (
         <NodeIcon name={def.icon} className={size === "lg" ? "size-[18px]" : size === "sm" ? "size-3.5" : "size-4"} />
       )}
