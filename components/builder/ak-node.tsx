@@ -230,10 +230,11 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
         <div
           className={cn(
             "mx-3 mb-2.5 rounded-md px-2 py-1.5 font-mono text-[10.5px] leading-snug",
-            io ? "line-clamp-2" : "line-clamp-3",
             run.status === "error" ? "bg-err/10 text-err" : "bg-subtle text-muted",
           )}
         >
+          {/* Clamp an inner block, so the box's padding never shows part of the next line. */}
+          <div className={cn("break-words", io ? "line-clamp-2" : "line-clamp-3")}>
           {run.error ??
             (run.status === "running"
               ? (() => {
@@ -244,6 +245,7 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
               : (run.detail ?? run.output))}
           {!!run.tools?.length && run.status !== "running" && <span className="ml-1 text-faint">· {run.tools.length} tool call{run.tools.length === 1 ? "" : "s"}</span>}
           {run.durationMs !== undefined && run.status === "success" && <span className="ml-1 text-faint">· {(run.durationMs / 1000).toFixed(1)}s</span>}
+          </div>
         </div>
       )}
 
