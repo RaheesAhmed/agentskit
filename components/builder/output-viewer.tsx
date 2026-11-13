@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertCircle, Braces, Check, ChevronLeft, ChevronRight, Copy, Loader2, MinusCircle, Pause, Table2, Text, X } from "lucide-react";
+import { AlertCircle, Braces, Check, ChevronLeft, ChevronRight, Copy, History, Loader2, MinusCircle, Pause, Pencil, Table2, Text, X } from "lucide-react";
 import { useBuilder, type NodeRun } from "@/lib/builder/store";
 import { getComponent } from "@/lib/workflow/registry";
 import { ComponentMark } from "../ui/component-mark";
@@ -74,6 +74,9 @@ export function OutputViewer() {
   const run = useBuilder((s) => (nodeId ? s.runs[nodeId] : undefined));
   const order = useRunOrder();
   const [view, setView] = useState<View>("json");
+  const checkpoint = useBuilder((s) => (nodeId ? s.checkpoints[nodeId] : undefined));
+  const [editing, setEditing] = useState<string | null>(null);
+  const [editError, setEditError] = useState("");
 
   useEffect(() => {
     if (!nodeId) return;
@@ -111,6 +114,30 @@ export function OutputViewer() {
             </div>
           </div>
           <div className="flex-1" />
+          {checkpoint && (
+            <>
+              <Button
+                size="sm"
+                variant="outline"
+                title="Time travel: run the workflow again from this step, with the state it had then"
+                onClick={() => useBuilder.getState().requestReplay({ frontier: [nodeId], messages: checkpoint.messages, vars: checkpoint.vars, iterations: checkpoint.iterations })}
+              >
+                <History /> Replay from here
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                title="Fork: change the message or variables this step received, then run again from here"
+                onClick={() => {
+                  setEditError("");
+                  setEditing(JSON.stringify({ message: checkpoint.messages.at(-1)?.content ?? "", variables: checkpoint.vars }, null, 2));
+                }}
+              >
+                <Pencil /> Edit & replay
+              </Button>
+              <span className="mx-1 h-5 w-px bg-line" />
+            </>
+          )}
           <Button variant="ghost" size="icon-sm" disabled={!prev} onClick={() => prev && open(prev)} aria-label="Previous step" title="Previous step (Alt+←)">
             <ChevronLeft />
           </Button>
@@ -125,6 +152,44 @@ export function OutputViewer() {
           </Button>
         </header>
 
+        {editing !== null && checkpoint && (
+          <div className="border-b border-line bg-subtle/60 p-3">
+            <div className="mb-1.5 text-[12px] font-medium">Edit the state this step receives, then replay from here (fork)</div>
+            <textarea
+              value={editing}
+              onChange={(e) => setEditing(e.target.value)}
+              rows={8}
+              spellCheck={false}
+              aria-label="State to replay with"
+              className="w-full rounded-lg border border-line bg-panel p-2.5 font-mono text-[12px] focus:border-accent focus:outline-none"
+            />
+            {editError && <p className="mt-1 text-[12px] text-err">{editError}</p>}
+            <div className="mt-2 flex justify-end gap-2">
+              <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => {
+                  try {
+                    const parsed = JSON.parse(editing) as { message?: string; variables?: Record<string, unknown> };
+                    const messages = [...checkpoint.messages];
+                    const last = messages.at(-1);
+                    if (typeof parsed.message === "string" && last) messages[messages.length - 1] = { ...last, content: parsed.message };
+                    else if (typeof parsed.message === "string") messages.push({ role: "user", content: parsed.message });
+                    useBuilder.getState().requestReplay({ frontier: [nodeId], messages, vars: parsed.variables ?? checkpoint.vars, iterations: checkpoint.iterations });
+                    setEditing(null);
+                  } catch {
+                    setEditError("That isn't valid JSON.");
+                  }
+                }}
+              >
+                <History /> Replay with these values
+              </Button>
+            </div>
+          </div>
+        )}
         <div className={cn("grid min-h-0 flex-1", isInput ? "grid-cols-1" : "grid-cols-1 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]")}>
           {!isInput && <Pane title="Input" item={inputItem} text={run.input ?? ""} view={view} setView={setView} className="border-b border-line md:border-r md:border-b-0" />}
           <Pane title="Output" item={outputItem} text={run.error ?? run.output ?? run.live ?? ""} view={view} setView={setView} tone={run.status === "error" ? "err" : undefined} />

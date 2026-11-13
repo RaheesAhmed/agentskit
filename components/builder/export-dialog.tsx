@@ -1,5 +1,6 @@
 "use client";
 
+import { getProject } from "@/lib/store/projects";
 import { useEffect, useMemo, useState } from "react";
 import { zipSync, strToU8 } from "fflate";
 import { X, Copy, Download, Check, FileCode2, FileJson, FileText, FolderArchive, Terminal, AlertTriangle, Package, KeyRound } from "lucide-react";
@@ -35,7 +36,7 @@ export function ExportDialog({ project, onClose }: { project: Project; onClose: 
       .then((files) => setUploads(Object.fromEntries(Object.entries(files).map(([id, f]) => [id, { name: f.name, text: f.text }]))))
       .catch(() => setUploads({}));
   }, [project]);
-  const gen = useMemo(() => generateProject(project, { language, uploads: uploads ?? {} }), [project, language, uploads]);
+  const gen = useMemo(() => generateProject(project, { language, uploads: uploads ?? {}, resolveProject: getProject }), [project, language, uploads]);
   const chooseLanguage = (l: ExportLanguage) => {
     setLanguage(l);
     setActive((a) => (a.startsWith("src/") ? a.replace(/\.(ts|js)$/, `.${l}`) : a));
