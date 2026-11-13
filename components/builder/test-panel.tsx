@@ -502,9 +502,9 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
                       if (answer) run({ ...pendingInterrupt.resume, decision: "approved", answer });
                     }}
                   >
-                    <Input name="answer" autoFocus placeholder="Type your answer…" aria-label="Your answer" className="flex-1" />
+                    <Input name="answer" autoFocus placeholder="Resume value…" aria-label="Resume value" className="flex-1" />
                     <Button size="sm" variant="primary" type="submit" className="h-9">
-                      Send answer
+                      Resume
                     </Button>
                   </form>
                 ) : (

@@ -119,21 +119,21 @@ export function OutputViewer() {
               <Button
                 size="sm"
                 variant="outline"
-                title="Time travel: run the workflow again from this step, with the state it had then"
+                title="Time travel: replay from this checkpoint"
                 onClick={() => useBuilder.getState().requestReplay({ frontier: [nodeId], messages: checkpoint.messages, vars: checkpoint.vars, iterations: checkpoint.iterations })}
               >
-                <History /> Replay from here
+                <History /> Replay
               </Button>
               <Button
                 size="sm"
                 variant="ghost"
-                title="Fork: change the message or variables this step received, then run again from here"
+                title="Time travel: update state at this checkpoint and replay"
                 onClick={() => {
                   setEditError("");
                   setEditing(JSON.stringify({ message: checkpoint.messages.at(-1)?.content ?? "", variables: checkpoint.vars }, null, 2));
                 }}
               >
-                <Pencil /> Edit & replay
+                <Pencil /> Fork
               </Button>
               <span className="mx-1 h-5 w-px bg-line" />
             </>
@@ -154,7 +154,7 @@ export function OutputViewer() {
 
         {editing !== null && checkpoint && (
           <div className="border-b border-line bg-subtle/60 p-3">
-            <div className="mb-1.5 text-[12px] font-medium">Edit the state this step receives, then replay from here (fork)</div>
+            <div className="mb-1.5 text-[12px] font-medium">Fork: edit the checkpoint state, then replay from this node</div>
             <textarea
               value={editing}
               onChange={(e) => setEditing(e.target.value)}
@@ -185,7 +185,7 @@ export function OutputViewer() {
                   }
                 }}
               >
-                <History /> Replay with these values
+                <History /> Fork & replay
               </Button>
             </div>
           </div>

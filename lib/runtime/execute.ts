@@ -172,7 +172,7 @@ class RunContext {
         const answer = String(r.answer ?? "");
         const outVar = toIdent(cfg<string>(node, "outputVar", ""), "");
         this.emit({ type: "node_start", nodeId: node.id, label: node.data.label, at: Date.now() });
-        this.emit({ type: "node_end", nodeId: node.id, durationMs: 0, output: answer, detail: "Answer from a person" });
+        this.emit({ type: "node_end", nodeId: node.id, durationMs: 0, output: answer, detail: "Resumed with Command({ resume })" });
         if (outVar) this.vars[outVar] = answer;
         else this.messages.push({ role: "user", content: answer });
         this.emit({ type: "node_data", nodeId: node.id, ...(outVar ? { vars: { [outVar]: answer } } : { messages: [{ role: "user", content: answer }] }), next: this.g.next(node.id).map((n) => n.data.label) });
@@ -505,7 +505,7 @@ class RunContext {
           return outVar ? { nodeId: id, next: follow(), vars: { [outVar]: output } } : { nodeId: id, next: follow(), messages: [{ role: "assistant", content: output, name: toIdent(source) }] };
         }
         case "graph.askHuman": {
-          done(undefined, "Waiting for an answer");
+          done(undefined, "interrupt() — waiting for resume");
           return { nodeId: id, next: [], interrupt: { question: render(cfg(node, "question", "What should I do next?")), content: node.data.config.showContext === false ? "" : lastText, kind: "question" } };
         }
         case "graph.llm": {

@@ -24,8 +24,8 @@ const PROVIDER_MARKS: Record<string, string> = {
 };
 
 /** The tile that identifies a component everywhere it appears. */
-export function ComponentMark({ def, size = "md", className }: { def: ComponentDef; size?: "sm" | "md" | "lg"; className?: string }) {
-  const box = size === "sm" ? "size-7 rounded-[7px]" : size === "lg" ? "size-9 rounded-[10px]" : "size-8 rounded-lg";
+export function ComponentMark({ def, size = "md", className }: { def: ComponentDef; size?: "xs" | "sm" | "md" | "lg"; className?: string }) {
+  const box = size === "xs" ? "size-6 rounded-md" : size === "sm" ? "size-7 rounded-[7px]" : size === "lg" ? "size-9 rounded-[10px]" : "size-8 rounded-lg";
   const provider = def.type.startsWith("model.") ? def.type.slice("model.".length) : undefined;
   const mark = provider ? PROVIDER_MARKS[provider] : undefined;
   return (
@@ -39,9 +39,9 @@ export function ComponentMark({ def, size = "md", className }: { def: ComponentD
       aria-hidden
     >
       {mark ? (
-        <span className={cn("leading-none font-semibold tracking-[-0.03em]", size === "sm" ? "text-[12px]" : size === "lg" ? "text-[15px]" : "text-[13px]")}>{mark}</span>
+        <span className={cn("leading-none font-semibold tracking-[-0.03em]", size === "xs" ? "text-[10.5px]" : size === "sm" ? "text-[12px]" : size === "lg" ? "text-[15px]" : "text-[13px]")}>{mark}</span>
       ) : (
-        <NodeIcon name={def.icon} className={size === "lg" ? "size-[18px]" : size === "sm" ? "size-3.5" : "size-4"} />
+        <NodeIcon name={def.icon} className={size === "lg" ? "size-[18px]" : size === "sm" ? "size-3.5" : size === "xs" ? "size-3" : "size-4"} />
       )}
     </span>
   );

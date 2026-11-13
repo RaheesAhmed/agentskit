@@ -105,11 +105,11 @@ function GettingStarted() {
   const modelled = agentIds.length > 0 && agentIds.every((id) => edges.some((e) => e.target === id && e.targetHandle === "model"));
   const guarded = nodes.some((n) => n.data.kind.startsWith("guardrail.") || n.data.kind === "middleware.pii" || n.data.kind === "middleware.moderation");
   const steps = [
-    { done: agentIds.length > 0, label: "Add an AI agent", hint: "From “AI agents” in the left panel" },
-    { done: wired, label: "Connect Input → Agent → Output", hint: "Drag from a step's right dot to the next step" },
-    { done: modelled, label: "Pick an AI model", hint: "Use the + under the agent's Model slot" },
-    { done: guarded, label: "Add a guardrail", hint: "Optional — keeps the agent safe in public", optional: true },
-    { done: ranOk, label: "Test it", hint: "Press Test at the top and send a message" },
+    { done: agentIds.length > 0, label: "Add an agent", hint: "From Agents in the components panel" },
+    { done: wired, label: "Connect Input → Agent → Output", hint: "Drag from a node's right handle to the next node" },
+    { done: modelled, label: "Attach a chat model", hint: "Use + under the agent's Model slot" },
+    { done: guarded, label: "Add a guardrail", hint: "Optional — Guardrails into the Middleware slot", optional: true },
+    { done: ranOk, label: "Run a test", hint: "Press Test and send a message" },
   ];
   const count = steps.filter((s) => s.done).length;
   if (count === steps.length) return null;
