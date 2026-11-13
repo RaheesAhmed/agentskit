@@ -232,7 +232,7 @@ function NodeInspector({ node, validation, onFocusNode }: { node: AkNode; valida
         </div>
       )}
       {view === "output" ? (
-        <RunOutput run={run} toolCalls={toolCalls} />
+        <RunOutput run={run} toolCalls={toolCalls} nodeId={node.id} />
       ) : (
       <>
       {def.slots && def.slots.length > 0 && <Connections node={node} slots={def.slots} onFocusNode={onFocusNode} />}
@@ -283,7 +283,7 @@ function NodeInspector({ node, validation, onFocusNode }: { node: AkNode; valida
 }
 
 /** What a step received and produced in the last test run, including tool calls. */
-function RunOutput({ run, toolCalls }: { run?: NodeRun; toolCalls: ToolActivity[] }) {
+function RunOutput({ run, toolCalls, nodeId }: { run?: NodeRun; toolCalls: ToolActivity[]; nodeId?: string }) {
   const tools = run?.tools?.length ? run.tools : toolCalls;
   const status = run?.status;
   return (
@@ -294,7 +294,14 @@ function RunOutput({ run, toolCalls }: { run?: NodeRun; toolCalls: ToolActivity[
             {status === "error" ? <AlertCircle className="size-3.5" /> : <CheckCircle2 className="size-3.5" />}
             {status === "success" ? "Completed" : status === "running" ? "Running…" : status === "waiting" ? "Waiting for approval" : status === "skipped" ? "Skipped" : "Failed"}
           </span>
-          {run.durationMs !== undefined && <span className="font-mono text-faint">{(run.durationMs / 1000).toFixed(2)}s</span>}
+          <span className="flex items-center gap-2">
+            {run.durationMs !== undefined && <span className="font-mono text-faint">{(run.durationMs / 1000).toFixed(2)}s</span>}
+            {run.status !== "running" && run.status !== "skipped" && nodeId && (
+              <button className="rounded-md px-1.5 py-0.5 font-medium text-accent hover:bg-accent-soft" onClick={() => useBuilder.getState().openOutput(nodeId)}>
+                View JSON
+              </button>
+            )}
+          </span>
         </div>
       )}
       {run?.detail && <p className="text-[12px] text-muted">{run.detail}</p>}
