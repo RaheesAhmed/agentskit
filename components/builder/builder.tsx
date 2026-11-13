@@ -35,6 +35,7 @@ import { BottomPanel } from "./test-panel";
 import { ResizableBottom } from "./resizable-panel";
 import { ComponentPicker } from "./component-picker";
 import { ExportDialog } from "./export-dialog";
+import { OutputViewer } from "./output-viewer";
 import { Button, buttonClass } from "../ui/button";
 import { Menu } from "../ui/menu";
 import { ConfirmDialog, Dialog } from "../ui/dialog";
@@ -232,6 +233,8 @@ function BuilderInner({ project }: { project: Project }) {
       if (isTyping(e.target)) return;
       const mod = e.metaKey || e.ctrlKey;
       const s = useBuilder.getState();
+      // The output viewer handles its own keys.
+      if (s.outputNode) return;
       const sel = s.nodes.filter((n) => n.selected).map((n) => n.id);
       if ((e.key === "Delete" || e.key === "Backspace") && !mod) {
         const selEdges = s.edges.filter((ed) => ed.selected).map((ed) => ed.id);
@@ -478,6 +481,7 @@ function BuilderInner({ project }: { project: Project }) {
       </div>
 
       <ComponentPicker />
+      <OutputViewer />
       {exporting && <ExportDialog project={exporting} onClose={() => setExporting(null)} />}
       <ConfirmDialog
         open={confirmDelete}

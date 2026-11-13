@@ -7,7 +7,7 @@ import type { PortKind, StateVar, Workflow, WorkflowEdge, WorkflowNode } from ".
 import { uid } from "../utils";
 import { logActivity } from "../store/history";
 import { getSettings } from "../store/settings";
-import type { RunEvent } from "../runtime/events";
+import type { RunEvent, RunMessage } from "../runtime/events";
 
 export interface AkNodeData extends Record<string, unknown> {
   kind: string;
@@ -69,6 +69,8 @@ export interface NodeRun {
   step?: string;
   /** Live text of each sub-agent, by name */
   agents?: Record<string, string>;
+  /** Structured result: variables set, messages added, steps it continued to */
+  data?: { vars?: Record<string, unknown>; messages?: RunMessage[]; next?: string[] };
 }
 
 interface Snapshot {
@@ -114,6 +116,9 @@ interface BuilderState {
   highlight: string | null;
   picker: PickerRequest | null;
   openPicker: (p: PickerRequest | null) => void;
+  /** Node whose run output is shown in the output viewer */
+  outputNode: string | null;
+  openOutput: (id: string | null) => void;
 
   load: (projectId: string, name: string, wf: Workflow) => void;
   setName: (name: string) => void;
@@ -243,6 +248,8 @@ export const useBuilder = create<BuilderState>((set, get) => ({
   highlight: null,
   picker: null,
   openPicker: (p) => set({ picker: p }),
+  outputNode: null,
+  openOutput: (id) => set({ outputNode: id }),
 
   load: (projectId, name, wf) =>
     set({
@@ -258,6 +265,7 @@ export const useBuilder = create<BuilderState>((set, get) => ({
       runEvents: [],
       stream: [],
       activeEdges: [],
+      outputNode: null,
     }),
 
   setName: (name) => set({ projectName: name }),
@@ -433,7 +441,7 @@ export const useBuilder = create<BuilderState>((set, get) => ({
 
   setHighlight: (id) => set({ highlight: id }),
 
-  resetRun: () => set({ runs: {}, runEvents: [], stream: [], runStartedAt: Date.now(), activeEdges: [] }),
+  resetRun: () => set({ runs: {}, runEvents: [], stream: [], runStartedAt: Date.now(), activeEdges: [], outputNode: null }),
 
   applyRunEvent: (e) => get().applyRunEvents([e]),
 
@@ -474,6 +482,11 @@ export const useBuilder = create<BuilderState>((set, get) => ({
             const prev = runs[e.nodeId];
             row(e, "node_end", s.nodes.find((n) => n.id === e.nodeId)?.data.label ?? "step", e.detail ?? (e.output ?? "").slice(0, 300));
             runs[e.nodeId] = { ...prev, status: "success", output: e.output ?? prev?.live, detail: e.detail, durationMs: e.durationMs, step: undefined };
+            break;
+          }
+          case "node_data": {
+            const r = touch(e.nodeId);
+            r.data = { vars: e.vars, messages: e.messages, next: e.next };
             break;
           }
           case "node_skip":

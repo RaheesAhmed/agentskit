@@ -2,7 +2,7 @@
 
 import { memo } from "react";
 import { Handle, Position, useConnection, type NodeProps } from "@xyflow/react";
-import { Check, Loader2, AlertCircle, Pause, MinusCircle, Plus } from "lucide-react";
+import { Check, Loader2, AlertCircle, Pause, MinusCircle, Plus, Braces } from "lucide-react";
 import { getComponent, categoryOf, flowOutputs, providerInfo } from "@/lib/workflow/registry";
 import { useBuilder, findCompatibleConnection, type AkNode } from "@/lib/builder/store";
 import { ComponentMark } from "../ui/component-mark";
@@ -196,6 +196,25 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
         </div>
         {st && <st.icon className={cn("mt-0.5 size-4 shrink-0", st.cls)} />}
       </div>
+
+      {run && (run.status === "success" || run.status === "error" || run.status === "waiting") && (
+        <button
+          className={cn(
+            "nodrag nopan animate-pop absolute -top-3 right-3 z-10 flex h-6 items-center gap-1 rounded-full border bg-panel px-2 text-[10.5px] font-semibold shadow-soft transition-colors",
+            run.status === "error" ? "border-err/50 text-err hover:bg-err/10" : run.status === "waiting" ? "border-warn/50 text-warn hover:bg-warn/10" : "border-ok/50 text-ok hover:bg-ok/10",
+          )}
+          onClick={(e) => {
+            e.stopPropagation();
+            useBuilder.getState().openOutput(id);
+          }}
+          title="View this step's input and output"
+          aria-label={`View output of ${data.label}`}
+        >
+          {run.status === "error" ? <AlertCircle className="size-3" /> : run.status === "waiting" ? <Pause className="size-3" /> : <Check className="size-3" />}
+          {run.status === "error" ? "Error" : run.status === "waiting" ? "Paused" : run.tools?.length ? `${run.tools.length} tool call${run.tools.length === 1 ? "" : "s"}` : "1 item"}
+          <Braces className="size-3 opacity-70" />
+        </button>
+      )}
 
       {drop && (
         <div className="pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 rounded-md bg-accent px-2 py-0.5 text-[10.5px] font-semibold whitespace-nowrap text-white shadow">

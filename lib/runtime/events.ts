@@ -52,6 +52,8 @@ export type RunEvent =
   | { type: "start"; at: number }
   | { type: "node_start"; nodeId: string; label: string; at: number; input?: string }
   | { type: "node_end"; nodeId: string; output?: string; durationMs: number; detail?: string }
+  /** Structured result of a step: variables it set, messages it added and the branch it took. */
+  | { type: "node_data"; nodeId: string; vars?: Record<string, unknown>; messages?: RunMessage[]; next?: string[] }
   | { type: "node_skip"; nodeId: string; reason: string }
   | { type: "node_error"; nodeId: string; message: string }
   /** An LLM token, streamed as it is generated. `source` names a sub-agent. */

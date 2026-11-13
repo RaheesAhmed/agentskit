@@ -193,6 +193,16 @@ class RunContext {
       for (const r of results) {
         if (r.messages) this.messages.push(...r.messages);
         if (r.vars) Object.assign(this.vars, r.vars);
+        // Structured output of the step, so it can be inspected as JSON on the canvas.
+        if (!r.interrupt && (r.vars || r.messages?.length || r.next.length)) {
+          this.emit({
+            type: "node_data",
+            nodeId: r.nodeId,
+            vars: r.vars,
+            messages: r.messages?.map((m) => ({ ...m, content: m.content.slice(0, 50_000) })),
+            next: r.next.map((n) => this.g.node(n)?.data.label ?? n),
+          });
+        }
       }
 
       const interrupted = results.find((r) => r.interrupt);
