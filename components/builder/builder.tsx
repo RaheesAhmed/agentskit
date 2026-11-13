@@ -16,7 +16,7 @@ import {
 } from "@xyflow/react";
 import {
   ArrowLeft, Plus, Undo2, Redo2, ZoomIn, ZoomOut, Maximize, Workflow, ShieldCheck, Play, Code2, MoreHorizontal, PanelLeft, PanelRight,
-  Copy, Download, Trash2, Keyboard, Check, Loader2, CircleAlert, LayoutTemplate, Sparkles, Bot,
+  Copy, Download, Trash2, Keyboard, Check, Loader2, CircleAlert, LayoutTemplate,
 } from "lucide-react";
 import { useBuilder, toWorkflow, isValidConnection, findCompatibleConnection, type AkNode, type AkEdge } from "@/lib/builder/store";
 import { autoLayout } from "@/lib/builder/layout";
@@ -304,29 +304,6 @@ function BuilderInner({ project }: { project: Project }) {
     [addNode, centerPosition],
   );
 
-  /** One click from an empty canvas to a wired agent: Input → AI Agent → Output, then pick a model. */
-  const quickStart = useCallback(() => {
-    const s = useBuilder.getState();
-    const input = s.nodes.find((n) => n.data.kind === "logic.input");
-    const output = s.nodes.find((n) => n.data.kind === "logic.output");
-    if (!input || !output) return;
-    const at = { x: input.position.x + 320, y: input.position.y - 30 };
-    const agentId = addNode("agent.basic", at);
-    if (!agentId) return;
-    setPositions({ [output.id]: { x: at.x + 400, y: input.position.y } });
-    connect({ source: input.id, sourceHandle: "out", target: agentId, targetHandle: "in" });
-    connect({ source: agentId, sourceHandle: "out", target: output.id, targetHandle: "in" });
-    setShowInspector(true);
-    requestAnimationFrame(() => {
-      rf.fitView({ padding: 0.25, duration: 400, maxZoom: 1 });
-      // Then open the model picker right under the agent's Model slot.
-      setTimeout(() => {
-        const el = document.querySelector(`.react-flow__node[data-id="${agentId}"] [aria-label="Add Model"]`) as HTMLElement | null;
-        el?.click();
-      }, 450);
-    });
-  }, [addNode, connect, rf, setPositions]);
-
   const commitName = () => {
     const s = useBuilder.getState();
     if (s.projectName.trim() && s.projectName !== project.name) renameProject(project.id, s.projectName.trim());
@@ -477,7 +454,6 @@ function BuilderInner({ project }: { project: Project }) {
                 />
               )}
             </ReactFlow>
-            {nodes.length <= 2 && edges.length === 0 && <EmptyCanvasHint onStart={quickStart} onTemplates={() => router.push("/templates")} />}
             <CanvasControls zoom={zoom} onArrange={arrange} onAdd={(x, y) => openPickerAt(x, y)} />
           </div>
           {bottom && (
@@ -575,29 +551,6 @@ function CanvasControls({ zoom, onArrange, onAdd }: { zoom: number; onArrange: (
       <button className={btn} onClick={onArrange} aria-label="Auto-arrange" title="Auto-arrange">
         <Workflow />
       </button>
-    </div>
-  );
-}
-
-function EmptyCanvasHint({ onStart, onTemplates }: { onStart: () => void; onTemplates: () => void }) {
-  return (
-    <div className="pointer-events-none absolute inset-x-0 top-8 flex justify-center px-4">
-      <div className="animate-pop pointer-events-auto w-full max-w-[440px] rounded-2xl border border-line bg-panel/95 p-5 text-center shadow-pop backdrop-blur">
-        <div className="mx-auto grid size-10 place-items-center rounded-xl bg-accent-soft text-accent">
-          <Sparkles className="size-5" />
-        </div>
-        <p className="mt-3 text-[15px] font-semibold tracking-tight">Build your first agent</p>
-        <p className="mx-auto mt-1 max-w-[340px] text-[12.5px] leading-relaxed text-muted">Start with an AI agent — we&apos;ll place it, connect Input → Agent → Output, and help you pick a model.</p>
-        <div className="mt-4 flex justify-center gap-2">
-          <Button variant="primary" onClick={onStart}>
-            <Bot /> Start with an AI agent
-          </Button>
-          <Button variant="outline" onClick={onTemplates}>
-            Browse templates
-          </Button>
-        </div>
-        <p className="mt-3 text-[11.5px] text-faint">Or drag any step from the left panel onto the canvas.</p>
-      </div>
     </div>
   );
 }
