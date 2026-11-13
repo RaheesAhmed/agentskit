@@ -16,6 +16,8 @@ export interface RunMessage {
 export interface ResumeState {
   nodeId: string;
   decision: "approved" | "rejected";
+  /** The person's typed answer, for Ask a Person steps */
+  answer?: string;
   messages: RunMessage[];
   iterations: Record<string, number>;
   /** Workflow variables at the moment of pausing */
@@ -46,12 +48,22 @@ export interface RunRequest {
   memory?: MemoryItem[];
   /** Send traces to LangSmith (uses credentials.LANGSMITH_API_KEY). */
   tracing?: { project: string };
+  /** Other saved workflows used by Sub-workflow steps, keyed by project id. */
+  subworkflows?: Record<string, { name: string; workflow: Workflow }>;
+  /** How deep this run is nested inside sub-workflows (set by the server). */
+  depth?: number;
+  /** Time travel: start again from a saved step, with this state. */
+  replay?: { frontier: string[]; messages: RunMessage[]; vars?: Record<string, unknown>; iterations?: Record<string, number> };
 }
 
 export type RunEvent =
   | { type: "start"; at: number }
   | { type: "node_start"; nodeId: string; label: string; at: number; input?: string }
   | { type: "node_end"; nodeId: string; output?: string; durationMs: number; detail?: string }
+  /** Structured result of a step: variables it set, messages it added and the branch it took. */
+  | { type: "node_data"; nodeId: string; vars?: Record<string, unknown>; messages?: RunMessage[]; next?: string[] }
+  /** State saved before a superstep runs, for time travel (replay / fork from here). */
+  | { type: "checkpoint"; step: number; frontier: string[]; messages: RunMessage[]; vars: Record<string, unknown>; iterations: Record<string, number> }
   | { type: "node_skip"; nodeId: string; reason: string }
   | { type: "node_error"; nodeId: string; message: string }
   /** An LLM token, streamed as it is generated. `source` names a sub-agent. */
@@ -69,7 +81,7 @@ export type RunEvent =
   /** Data a tool or node sent with config.writer (stream mode "custom"). */
   | { type: "custom"; nodeId: string; data: unknown; source?: string }
   | { type: "log"; level: "info" | "warn" | "error"; message: string; nodeId?: string }
-  | { type: "interrupt"; nodeId: string; question: string; content: string; resume: Omit<ResumeState, "decision"> }
+  | { type: "interrupt"; nodeId: string; question: string; content: string; kind?: "approval" | "question"; resume: Omit<ResumeState, "decision"> }
   | { type: "missing_credentials"; missing: { name: string; reason: string }[] }
   | { type: "done"; output: string; messages: RunMessage[]; durationMs: number; vars?: Record<string, unknown>; memory?: MemoryItem[] }
   | { type: "fatal"; message: string };

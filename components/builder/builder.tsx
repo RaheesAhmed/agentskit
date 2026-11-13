@@ -16,7 +16,7 @@ import {
 } from "@xyflow/react";
 import {
   ArrowLeft, Plus, Undo2, Redo2, ZoomIn, ZoomOut, Maximize, Workflow, ShieldCheck, Play, Code2, MoreHorizontal, PanelLeft, PanelRight,
-  Copy, Download, Trash2, Keyboard, Check, Loader2, CircleAlert, LayoutTemplate,
+  Copy, Download, Trash2, Keyboard, Check, Loader2, CircleAlert, LayoutTemplate, Sparkles, Bot,
 } from "lucide-react";
 import { useBuilder, toWorkflow, isValidConnection, findCompatibleConnection, type AkNode, type AkEdge } from "@/lib/builder/store";
 import { autoLayout } from "@/lib/builder/layout";
@@ -35,6 +35,7 @@ import { BottomPanel } from "./test-panel";
 import { ResizableBottom } from "./resizable-panel";
 import { ComponentPicker } from "./component-picker";
 import { ExportDialog } from "./export-dialog";
+import { OutputViewer } from "./output-viewer";
 import { Button, buttonClass } from "../ui/button";
 import { Menu } from "../ui/menu";
 import { ConfirmDialog, Dialog } from "../ui/dialog";
@@ -112,6 +113,9 @@ function BuilderInner({ project }: { project: Project }) {
   const [showLibrary, setShowLibrary] = useState(true);
   const [showInspector, setShowInspector] = useState(true);
   const [bottom, setBottom] = useState<null | "test" | "events" | "logs" | "problems">(null);
+  // A replay (time travel) runs in the Test tab, so show it.
+  const pendingReplay = useBuilder((s) => s.pendingReplay);
+  if (pendingReplay && bottom !== "test") setBottom("test");
   const [panelMax, setPanelMax] = useState(false);
   const [exporting, setExporting] = useState<Project | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -232,6 +236,8 @@ function BuilderInner({ project }: { project: Project }) {
       if (isTyping(e.target)) return;
       const mod = e.metaKey || e.ctrlKey;
       const s = useBuilder.getState();
+      // The output viewer handles its own keys.
+      if (s.outputNode) return;
       const sel = s.nodes.filter((n) => n.selected).map((n) => n.id);
       if ((e.key === "Delete" || e.key === "Backspace") && !mod) {
         const selEdges = s.edges.filter((ed) => ed.selected).map((ed) => ed.id);
@@ -297,6 +303,29 @@ function BuilderInner({ project }: { project: Project }) {
     },
     [addNode, centerPosition],
   );
+
+  /** One click from an empty canvas to a wired agent: Input → AI Agent → Output, then pick a model. */
+  const quickStart = useCallback(() => {
+    const s = useBuilder.getState();
+    const input = s.nodes.find((n) => n.data.kind === "logic.input");
+    const output = s.nodes.find((n) => n.data.kind === "logic.output");
+    if (!input || !output) return;
+    const at = { x: input.position.x + 320, y: input.position.y - 30 };
+    const agentId = addNode("agent.basic", at);
+    if (!agentId) return;
+    setPositions({ [output.id]: { x: at.x + 400, y: input.position.y } });
+    connect({ source: input.id, sourceHandle: "out", target: agentId, targetHandle: "in" });
+    connect({ source: agentId, sourceHandle: "out", target: output.id, targetHandle: "in" });
+    setShowInspector(true);
+    requestAnimationFrame(() => {
+      rf.fitView({ padding: 0.25, duration: 400, maxZoom: 1 });
+      // Then open the model picker right under the agent's Model slot.
+      setTimeout(() => {
+        const el = document.querySelector(`.react-flow__node[data-id="${agentId}"] [aria-label="Add Model"]`) as HTMLElement | null;
+        el?.click();
+      }, 450);
+    });
+  }, [addNode, connect, rf, setPositions]);
 
   const commitName = () => {
     const s = useBuilder.getState();
@@ -448,7 +477,7 @@ function BuilderInner({ project }: { project: Project }) {
                 />
               )}
             </ReactFlow>
-            {nodes.length <= 2 && edges.length === 0 && <EmptyCanvasHint />}
+            {nodes.length <= 2 && edges.length === 0 && <EmptyCanvasHint onStart={quickStart} onTemplates={() => router.push("/templates")} />}
             <CanvasControls zoom={zoom} onArrange={arrange} onAdd={(x, y) => openPickerAt(x, y)} />
           </div>
           {bottom && (
@@ -478,6 +507,7 @@ function BuilderInner({ project }: { project: Project }) {
       </div>
 
       <ComponentPicker />
+      <OutputViewer />
       {exporting && <ExportDialog project={exporting} onClose={() => setExporting(null)} />}
       <ConfirmDialog
         open={confirmDelete}
@@ -549,12 +579,24 @@ function CanvasControls({ zoom, onArrange, onAdd }: { zoom: number; onArrange: (
   );
 }
 
-function EmptyCanvasHint() {
+function EmptyCanvasHint({ onStart, onTemplates }: { onStart: () => void; onTemplates: () => void }) {
   return (
-    <div className="pointer-events-none absolute inset-x-0 top-6 flex justify-center px-4">
-      <div className="animate-in rounded-xl border border-line bg-panel/95 px-4 py-3 text-center shadow-soft backdrop-blur">
-        <p className="text-[13px] font-medium">Drag an <span className="text-[var(--cat-agents)]">AI Agent</span> between Input and Output to get started</p>
-        <p className="mt-0.5 text-[12px] text-muted">Connect left → right for execution order. Attach a model to the agent&apos;s bottom slot.</p>
+    <div className="pointer-events-none absolute inset-x-0 top-8 flex justify-center px-4">
+      <div className="animate-pop pointer-events-auto w-full max-w-[440px] rounded-2xl border border-line bg-panel/95 p-5 text-center shadow-pop backdrop-blur">
+        <div className="mx-auto grid size-10 place-items-center rounded-xl bg-accent-soft text-accent">
+          <Sparkles className="size-5" />
+        </div>
+        <p className="mt-3 text-[15px] font-semibold tracking-tight">Build your first agent</p>
+        <p className="mx-auto mt-1 max-w-[340px] text-[12.5px] leading-relaxed text-muted">Start with an AI agent — we&apos;ll place it, connect Input → Agent → Output, and help you pick a model.</p>
+        <div className="mt-4 flex justify-center gap-2">
+          <Button variant="primary" onClick={onStart}>
+            <Bot /> Start with an AI agent
+          </Button>
+          <Button variant="outline" onClick={onTemplates}>
+            Browse templates
+          </Button>
+        </div>
+        <p className="mt-3 text-[11.5px] text-faint">Or drag any step from the left panel onto the canvas.</p>
       </div>
     </div>
   );

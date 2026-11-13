@@ -4,7 +4,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { Activity, Database, Maximize2, Minimize2, Play, Square, KeyRound, Check, X, Loader2, AlertCircle, MinusCircle, Pause, Wrench, ExternalLink, RotateCcw, MessageSquare, Info, ChevronDown } from "lucide-react";
 import { useBuilder, toWorkflow, type StreamEntry, type ToolActivity } from "@/lib/builder/store";
 import { runRequirements } from "@/lib/runtime/requirements";
-import { credentialInfo, type MemoryItem, type RunEvent, type RunMessage, type ResumeState } from "@/lib/runtime/events";
+import { credentialInfo, type MemoryItem, type RunEvent, type RunMessage, type ResumeState, type RunRequest } from "@/lib/runtime/events";
+import { getProject } from "@/lib/store/projects";
+import type { Workflow } from "@/lib/workflow/types";
 import { getUploads, uploadIdsIn } from "@/lib/store/files";
 import { validateWorkflow, type ValidationResult } from "@/lib/workflow/validate";
 import { secretStore } from "@/lib/store/settings";
@@ -146,10 +148,18 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
+  // Time travel: the output viewer asks for a replay from a saved step.
+  const pendingReplay = useBuilder((s) => s.pendingReplay);
+  useEffect(() => {
+    if (!pendingReplay || running) return;
+    useBuilder.getState().requestReplay(null);
+    void runRef.current(undefined, undefined, pendingReplay);
+  }, [pendingReplay, running]);
+
   const voice = useMemo(() => voiceConfig(workflow), [workflow]);
   const [voiceError, setVoiceError] = useState("");
   const speech = useSpeech(voice);
-  const runRef = useRef<(resume?: ResumeState, text?: string) => void>(() => {});
+  const runRef = useRef<(resume?: ResumeState, text?: string, replay?: RunRequest["replay"]) => void>(() => {});
   const mic = useVoiceInput(
     voice,
     useCallback((text: string) => {
@@ -159,7 +169,7 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
     useCallback((message: string) => setVoiceError(message), []),
   );
 
-  const run = async (resume?: ResumeState, text = input) => {
+  const run = async (resume?: ResumeState, text = input, replay?: RunRequest["replay"]) => {
     setVoiceError("");
     speech.stop();
     const v = validateWorkflow(workflow);
@@ -168,7 +178,7 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
       applyRunEvent({ type: "fatal", message: `Fix ${v.errors} validation error${v.errors === 1 ? "" : "s"} before running (see Problems).` });
       return;
     }
-    if (!resume) resetRun();
+    if (!resume && !replay) resetRun();
     setRunning(true);
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -181,7 +191,7 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
       const res = await fetch("/api/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workflow, input: text, history: reqs.hasMemory ? history : [], credentials: secretStore.all(), documents, resume, ...(usesLongTerm ? { memory } : {}), ...(tracing && secretStore.get("LANGSMITH_API_KEY") ? { tracing: { project: projectName } } : {}) }),
+        body: JSON.stringify({ workflow, input: text, history: reqs.hasMemory ? history : [], credentials: secretStore.all(), documents, resume, ...(replay ? { replay } : {}), ...subworkflowsFor(workflow, projectId), ...(usesLongTerm ? { memory } : {}), ...(tracing && secretStore.get("LANGSMITH_API_KEY") ? { tracing: { project: projectName } } : {}) }),
         signal: ctrl.signal,
       });
       if (!res.ok || !res.body) throw new Error((await res.text()) || `Request failed (${res.status})`);
@@ -483,14 +493,30 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
                   <Pause className="size-4 text-warn" /> {pendingInterrupt.question}
                 </div>
                 {pendingInterrupt.content && <div className="mt-2 max-h-48 overflow-y-auto rounded-lg bg-panel p-2.5 text-[12.5px] whitespace-pre-wrap text-muted">{pendingInterrupt.content}</div>}
-                <div className="mt-3 flex gap-2">
-                  <Button size="sm" variant="primary" onClick={() => run({ ...pendingInterrupt.resume, decision: "approved" })}>
-                    <Check /> Approve
-                  </Button>
-                  <Button size="sm" variant="outline" onClick={() => run({ ...pendingInterrupt.resume, decision: "rejected" })}>
-                    <X /> Reject
-                  </Button>
-                </div>
+                {pendingInterrupt.kind === "question" ? (
+                  <form
+                    className="mt-3 flex gap-2"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const answer = String(new FormData(e.currentTarget).get("answer") ?? "").trim();
+                      if (answer) run({ ...pendingInterrupt.resume, decision: "approved", answer });
+                    }}
+                  >
+                    <Input name="answer" autoFocus placeholder="Type your answer…" aria-label="Your answer" className="flex-1" />
+                    <Button size="sm" variant="primary" type="submit" className="h-9">
+                      Send answer
+                    </Button>
+                  </form>
+                ) : (
+                  <div className="mt-3 flex gap-2">
+                    <Button size="sm" variant="primary" onClick={() => run({ ...pendingInterrupt.resume, decision: "approved" })}>
+                      <Check /> Approve
+                    </Button>
+                    <Button size="sm" variant="outline" onClick={() => run({ ...pendingInterrupt.resume, decision: "rejected" })}>
+                      <X /> Reject
+                    </Button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -878,4 +904,23 @@ function LongTermMemory({ items, onClear }: { items: MemoryItem[]; onClear: () =
       )}
     </div>
   );
+}
+
+/** Saved workflows that Sub-workflow steps run (and the ones they run, up to 3 levels). */
+function subworkflowsFor(workflow: Workflow, selfId: string): { subworkflows?: RunRequest["subworkflows"] } {
+  const out: NonNullable<RunRequest["subworkflows"]> = {};
+  const visit = (wf: Workflow, depth: number) => {
+    if (depth > 3) return;
+    for (const n of wf.nodes) {
+      if (n.type !== "graph.subgraph") continue;
+      const id = String(n.data.config.projectId ?? "");
+      if (!id || id === selfId || out[id]) continue;
+      const p = getProject(id);
+      if (!p) continue;
+      out[id] = { name: p.name, workflow: p.workflow };
+      visit(p.workflow, depth + 1);
+    }
+  };
+  visit(workflow, 1);
+  return Object.keys(out).length ? { subworkflows: out } : {};
 }

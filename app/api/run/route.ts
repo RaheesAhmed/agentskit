@@ -18,7 +18,12 @@ export async function POST(request: Request) {
   if (JSON.stringify(body.workflow).length > 500_000) {
     return Response.json({ error: "Workflow is too large" }, { status: 413 });
   }
+  if (JSON.stringify(body.subworkflows ?? {}).length > 1_500_000) {
+    return Response.json({ error: "Sub-workflows are too large" }, { status: 413 });
+  }
   body.credentials ??= {};
+  // Nesting depth is tracked by the server only.
+  body.depth = 0;
 
   const encoder = new TextEncoder();
   const abort = new AbortController();

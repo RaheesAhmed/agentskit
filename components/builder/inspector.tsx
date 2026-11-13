@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronRight, Copy, Trash2, Plus, Info, AlertTriangle, AlertCircle, CheckCircle2, ArrowUpRight } from "lucide-react";
+import { ChevronRight, Copy, Trash2, Plus, Info, AlertTriangle, AlertCircle, CheckCircle2, ArrowUpRight, Check } from "lucide-react";
 import { useBuilder, type AkNode, type NodeRun, type ToolActivity } from "@/lib/builder/store";
 import { getComponent, categoryOf, COMPONENTS } from "@/lib/workflow/registry";
 import type { ComponentDef, PortDef } from "@/lib/workflow/types";
@@ -61,10 +61,18 @@ function WorkflowInspector({ description, onDescription, validation, onFocusNode
           </div>
         </div>
       </div>
+      <GettingStarted />
+      <div>
+        <div className="mb-2 flex items-center justify-between">
+          <span className="text-[12px] font-medium text-faint">Health</span>
+          {validation.ok ? <Badge tone="ok">Ready</Badge> : <Badge tone="err">{validation.errors} error{validation.errors === 1 ? "" : "s"}</Badge>}
+        </div>
+        <IssueList validation={validation} onFocusNode={onFocusNode} limit={6} />
+      </div>
       <VariablesPanel />
       <div className="grid grid-cols-3 gap-2">
         {[
-          ["Components", nodes.length],
+          ["Steps", nodes.length],
           ["Connections", edges.length],
           ["AI steps", agents],
         ].map(([l, v]) => (
@@ -74,19 +82,61 @@ function WorkflowInspector({ description, onDescription, validation, onFocusNode
           </div>
         ))}
       </div>
-      <div>
-        <div className="mb-2 flex items-center justify-between">
-          <span className="text-[12px] font-medium text-faint">Health</span>
-          {validation.ok ? <Badge tone="ok">Ready</Badge> : <Badge tone="err">{validation.errors} error{validation.errors === 1 ? "" : "s"}</Badge>}
-        </div>
-        <IssueList validation={validation} onFocusNode={onFocusNode} limit={6} />
-      </div>
       <div className="rounded-xl border border-line bg-subtle p-3 text-[12px] leading-relaxed text-muted">
         <p className="font-medium text-fg">How connections work</p>
         <p className="mt-1">
-          <span className="font-medium text-fg">Left → right</span> handles define the execution order. <span className="font-medium text-fg">Bottom slots</span> attach resources — models, {tools ? `your ${tools} tools` : "tools"}, memory, MCP and skills — to the node above.
+          <span className="font-medium text-fg">Left → right</span> handles set the order steps run in. <span className="font-medium text-fg">Bottom slots</span> plug things into the step above — a model, {tools ? `your ${tools} tools` : "tools"}, memory, guardrails and skills.
         </p>
       </div>
+    </div>
+  );
+}
+
+/** A checklist that walks first-time builders from an empty canvas to exported code. */
+function GettingStarted() {
+  const nodes = useBuilder((s) => s.nodes);
+  const edges = useBuilder((s) => s.edges);
+  const ranOk = useBuilder((s) => s.runEvents.some((e) => e.type === "done"));
+  const isAgent = (k: string) => k.startsWith("agent.") || k === "graph.llm";
+  const agentIds = nodes.filter((n) => isAgent(n.data.kind)).map((n) => n.id);
+  const input = nodes.find((n) => n.data.kind === "logic.input");
+  const output = nodes.find((n) => n.data.kind === "logic.output");
+  const wired = !!input && !!output && edges.some((e) => e.source === input.id) && edges.some((e) => e.target === output.id);
+  const modelled = agentIds.length > 0 && agentIds.every((id) => edges.some((e) => e.target === id && e.targetHandle === "model"));
+  const guarded = nodes.some((n) => n.data.kind.startsWith("guardrail.") || n.data.kind === "middleware.pii" || n.data.kind === "middleware.moderation");
+  const steps = [
+    { done: agentIds.length > 0, label: "Add an AI agent", hint: "From “AI agents” in the left panel" },
+    { done: wired, label: "Connect Input → Agent → Output", hint: "Drag from a step's right dot to the next step" },
+    { done: modelled, label: "Pick an AI model", hint: "Use the + under the agent's Model slot" },
+    { done: guarded, label: "Add a guardrail", hint: "Optional — keeps the agent safe in public", optional: true },
+    { done: ranOk, label: "Test it", hint: "Press Test at the top and send a message" },
+  ];
+  const count = steps.filter((s) => s.done).length;
+  if (count === steps.length) return null;
+  return (
+    <div className="rounded-xl border border-line bg-subtle/60 p-3">
+      <div className="flex items-center justify-between">
+        <span className="text-[12.5px] font-semibold">Getting started</span>
+        <span className="text-[11px] text-faint tabular-nums">
+          {count}/{steps.length}
+        </span>
+      </div>
+      <div className="mt-2 h-1 overflow-hidden rounded-full bg-line">
+        <div className="h-full rounded-full bg-accent transition-[width] duration-500" style={{ width: `${(count / steps.length) * 100}%` }} />
+      </div>
+      <ol className="mt-3 space-y-2">
+        {steps.map((s, i) => (
+          <li key={s.label} className="flex gap-2.5">
+            <span className={cn("mt-px grid size-[18px] shrink-0 place-items-center rounded-full border text-[10px] font-semibold", s.done ? "border-ok bg-ok text-white" : "border-line-strong text-faint")}>
+              {s.done ? <Check className="size-3" strokeWidth={3} /> : i + 1}
+            </span>
+            <span className="min-w-0">
+              <span className={cn("block text-[12.5px] font-medium", s.done && "text-muted line-through decoration-line-strong")}>{s.label}</span>
+              {!s.done && <span className="block text-[11.5px] text-faint">{s.hint}</span>}
+            </span>
+          </li>
+        ))}
+      </ol>
     </div>
   );
 }
@@ -232,7 +282,7 @@ function NodeInspector({ node, validation, onFocusNode }: { node: AkNode; valida
         </div>
       )}
       {view === "output" ? (
-        <RunOutput run={run} toolCalls={toolCalls} />
+        <RunOutput run={run} toolCalls={toolCalls} nodeId={node.id} />
       ) : (
       <>
       {def.slots && def.slots.length > 0 && <Connections node={node} slots={def.slots} onFocusNode={onFocusNode} />}
@@ -283,7 +333,7 @@ function NodeInspector({ node, validation, onFocusNode }: { node: AkNode; valida
 }
 
 /** What a step received and produced in the last test run, including tool calls. */
-function RunOutput({ run, toolCalls }: { run?: NodeRun; toolCalls: ToolActivity[] }) {
+function RunOutput({ run, toolCalls, nodeId }: { run?: NodeRun; toolCalls: ToolActivity[]; nodeId?: string }) {
   const tools = run?.tools?.length ? run.tools : toolCalls;
   const status = run?.status;
   return (
@@ -294,7 +344,14 @@ function RunOutput({ run, toolCalls }: { run?: NodeRun; toolCalls: ToolActivity[
             {status === "error" ? <AlertCircle className="size-3.5" /> : <CheckCircle2 className="size-3.5" />}
             {status === "success" ? "Completed" : status === "running" ? "Running…" : status === "waiting" ? "Waiting for approval" : status === "skipped" ? "Skipped" : "Failed"}
           </span>
-          {run.durationMs !== undefined && <span className="font-mono text-faint">{(run.durationMs / 1000).toFixed(2)}s</span>}
+          <span className="flex items-center gap-2">
+            {run.durationMs !== undefined && <span className="font-mono text-faint">{(run.durationMs / 1000).toFixed(2)}s</span>}
+            {run.status !== "running" && run.status !== "skipped" && nodeId && (
+              <button className="rounded-md px-1.5 py-0.5 font-medium text-accent hover:bg-accent-soft" onClick={() => useBuilder.getState().openOutput(nodeId)}>
+                View JSON
+              </button>
+            )}
+          </span>
         </div>
       )}
       {run?.detail && <p className="text-[12px] text-muted">{run.detail}</p>}

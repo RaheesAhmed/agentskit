@@ -10,6 +10,8 @@ import { OPERATOR_OPTIONS } from "@/lib/workflow/registry";
 import { Input, Label, Select, Switch, Textarea } from "../ui/field";
 import { Button } from "../ui/button";
 import { uid } from "@/lib/utils";
+import { useProjects } from "@/lib/store/projects";
+import { useBuilder } from "@/lib/builder/store";
 
 type Props = {
   field: ConfigField;
@@ -147,6 +149,8 @@ export function FieldEditor({ field, value, onChange, onPatch, id, variables = [
         </div>
       );
     }
+    case "project":
+      return <ProjectField id={id} label={label} help={help} value={String(value ?? "")} onChange={onChange} />;
     case "files":
       return (
         <div>
@@ -458,6 +462,28 @@ function UploadsEditor({ value, onChange }: { value: UploadRef[]; onChange: (v: 
           </button>
         </div>
       ))}
+    </div>
+  );
+}
+
+/** Picks another saved workflow (for sub-workflows). */
+function ProjectField({ id, label, help, value, onChange }: { id: string; label: React.ReactNode; help: React.ReactNode; value: string; onChange: (v: unknown) => void }) {
+  const projects = useProjects();
+  const current = useBuilder((s) => s.projectId);
+  const options = projects.filter((p) => p.id !== current);
+  return (
+    <div>
+      {label}
+      <Select id={id} value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="">Choose a workflow…</option>
+        {options.map((p) => (
+          <option key={p.id} value={p.id}>
+            {p.name}
+          </option>
+        ))}
+        {value && !options.some((p) => p.id === value) && <option value={value}>Missing workflow</option>}
+      </Select>
+      {help}
     </div>
   );
 }

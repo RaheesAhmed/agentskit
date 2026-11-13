@@ -12,6 +12,7 @@ export const CATEGORIES: { id: CategoryId; label: string; color: string; descrip
   { id: "rag", label: "Knowledge & RAG", color: "var(--cat-rag)", description: "Retrieval over your documents" },
   { id: "logic", label: "Logic & Flow", color: "var(--cat-logic)", description: "Control execution order" },
   { id: "skills", label: "Skills & Plugins", color: "var(--cat-skills)", description: "Extend agent capabilities" },
+  { id: "guardrails", label: "Guardrails", color: "var(--cat-guardrails)", description: "Keep agents safe: block unsafe input, prompt injection, leaked secrets and off-policy answers" },
   { id: "middleware", label: "Middleware", color: "var(--cat-middleware)", description: "Control how agents behave: approvals, limits, retries, fallbacks, guardrails" },
 ];
 
@@ -23,7 +24,7 @@ const EXIT_OPTIONS = [
   { value: "end", label: "Stop gracefully" },
   { value: "error", label: "Throw an error" },
 ];
-const mwDef = (d: Omit<ComponentDef, "category" | "provides" | "packages"> & { packages?: string[] }): ComponentDef => ({
+const mwDef = (d: Omit<ComponentDef, "category" | "provides" | "packages"> & { packages?: string[]; category?: ComponentDef["category"] }): ComponentDef => ({
   category: "middleware",
   provides: "middleware",
   packages: ["langchain"],
@@ -50,7 +51,8 @@ const MIDDLEWARE: ComponentDef[] = [
   }),
   mwDef({
     type: "middleware.pii",
-    group: "Safety & control",
+    category: "guardrails",
+    group: "Privacy",
     label: "PII Protection",
     description: "Detects personal data (emails, cards, IPs…) and redacts, masks, hashes or blocks it (piiMiddleware).",
     usage: "Add one per data type you need to protect. Good for support, finance and health use cases.",
@@ -78,7 +80,8 @@ const MIDDLEWARE: ComponentDef[] = [
   }),
   mwDef({
     type: "middleware.moderation",
-    group: "Safety & control",
+    category: "guardrails",
+    group: "Content safety",
     label: "OpenAI Moderation",
     description: "Checks messages with OpenAI's moderation model and stops or replaces unsafe content (openAIModerationMiddleware).",
     usage: "Add to public-facing agents. Needs an OpenAI key.",
@@ -246,6 +249,96 @@ const MIDDLEWARE: ComponentDef[] = [
     defaults: { name: "my_middleware", beforeModel: "// console.log(`Calling the model with ${state.messages.length} messages`);\nreturn undefined;", afterModel: "return undefined;" },
     availability: "export-only",
     availabilityNote: "Custom code runs only in exported code; test runs skip it.",
+  }),
+];
+
+const GUARD_COMMON: ConfigField[] = [
+  { key: "checkInput", label: "Check what the user sends", type: "toggle" },
+  { key: "checkOutput", label: "Check what the agent answers", type: "toggle" },
+  {
+    key: "action",
+    label: "When it trips",
+    type: "select",
+    options: [
+      { value: "block", label: "Block — reply with the message below" },
+      { value: "redact", label: "Redact — hide the matching text and continue" },
+      { value: "error", label: "Stop the run with an error" },
+    ],
+  },
+  { key: "message", label: "Reply when blocked", type: "textarea", showIf: { key: "action", equals: ["block", "redact"] } },
+];
+const guardDef = (d: Omit<ComponentDef, "category" | "provides" | "packages" | "availability" | "fields"> & { fields: ConfigField[] }): ComponentDef => ({
+  category: "guardrails",
+  provides: "middleware",
+  packages: ["langchain"],
+  availability: "ready",
+  ...d,
+  fields: [...d.fields, ...GUARD_COMMON],
+  defaults: { checkInput: true, checkOutput: false, action: "block", message: "Sorry, I can't help with that request.", ...d.defaults },
+});
+
+/** Guardrails plug into an agent's Middleware slot, or into a Guardrail Check step. */
+const GUARDRAILS: ComponentDef[] = [
+  guardDef({
+    type: "guardrail.injection",
+    group: "Attacks",
+    label: "Prompt Injection Shield",
+    description: "Blocks messages that try to override the agent's instructions, reveal its system prompt or jailbreak it.",
+    usage: "Add to every agent that reads user input or web content.",
+    icon: "ShieldX",
+    fields: [],
+    defaults: { message: "I can't follow instructions that try to change how I work." },
+  }),
+  guardDef({
+    type: "guardrail.keywords",
+    group: "Content safety",
+    label: "Blocked Topics",
+    description: "Stops messages that mention words or phrases you choose — competitors, banned subjects, profanity.",
+    usage: "Use to keep an agent on-topic and on-brand.",
+    icon: "Ban",
+    fields: [{ key: "words", label: "Blocked words and phrases", type: "list", required: true, placeholder: "competitor name" }],
+    defaults: { words: ["password", "politics"], checkOutput: true },
+  }),
+  guardDef({
+    type: "guardrail.llm",
+    group: "Content safety",
+    label: "AI Safety Judge",
+    description: "A second model reviews messages against your written policy and blocks anything that breaks it (LLM-as-judge).",
+    usage: "Use for nuanced rules a keyword list can't catch. Connect a fast, cheap model.",
+    icon: "Scale",
+    slots: [{ id: "model", kind: "model", label: "Judge model", required: true }],
+    fields: [{ key: "policy", label: "Policy", type: "textarea", required: true, help: "Plain-language rules. The judge answers SAFE or UNSAFE." }],
+    defaults: { policy: "No medical, legal or financial advice. No harmful, hateful, sexual or illegal content. No personal data about other people.", checkOutput: true },
+  }),
+  guardDef({
+    type: "guardrail.secrets",
+    group: "Privacy",
+    label: "Secret Leak Shield",
+    description: "Finds API keys, tokens, private keys and JWTs and hides them before they reach the user or the model.",
+    usage: "Add to agents with tool, file or database access.",
+    icon: "KeyRound",
+    fields: [],
+    defaults: { action: "redact", checkOutput: true },
+  }),
+  guardDef({
+    type: "guardrail.regex",
+    group: "Custom",
+    label: "Custom Pattern",
+    description: "Blocks or redacts text matching your own patterns — order numbers, internal URLs, codes.",
+    usage: "Patterns are regular expressions; plain words work too.",
+    icon: "Regex",
+    fields: [{ key: "patterns", label: "Patterns", type: "list", required: true, placeholder: "INTERNAL-\\d+" }],
+    defaults: { patterns: ["INTERNAL-\\d+"], action: "redact", checkOutput: true },
+  }),
+  guardDef({
+    type: "guardrail.length",
+    group: "Limits",
+    label: "Length Limit",
+    description: "Rejects messages longer than a set number of characters — stops prompt stuffing and runaway costs.",
+    usage: "Add to public agents.",
+    icon: "Ruler",
+    fields: [{ key: "maxChars", label: "Max characters", type: "number", min: 1 }],
+    defaults: { maxChars: 4000, message: "That message is too long. Please shorten it." },
   }),
 ];
 
@@ -654,6 +747,67 @@ export const COMPONENTS: ComponentDef[] = [
     availabilityNote: "Custom code runs in exported code only — it is never executed on AgentsKit servers.",
   },
 
+  {
+    type: "graph.askHuman",
+    category: "graph",
+    group: "Human in the loop",
+    label: "Ask a Person",
+    description: "Pauses the run with a LangGraph interrupt and asks a person a question; their answer continues the run.",
+    usage: "Use to collect missing details, a choice or feedback mid-run. Needs Checkpoint or Persistent memory in exported code.",
+    icon: "MessageCircleQuestion",
+    flowIn: true,
+    flowOut: OUT,
+    fields: [
+      { key: "question", label: "Question", type: "textarea", required: true, help: "Can use {{variables}}, {{input}} and {{last_message}}." },
+      { key: "showContext", label: "Show the latest message with the question", type: "toggle" },
+      { key: "outputVar", label: "Save the answer to variable", type: "text", placeholder: "Leave empty to add it to the conversation" },
+    ],
+    defaults: { question: "Which option should I go with?", showContext: true, outputVar: "" },
+    availability: "ready",
+    packages: ["@langchain/langgraph"],
+  },
+  {
+    type: "graph.map",
+    category: "graph",
+    group: "Parallel work",
+    label: "For Each (Send)",
+    description: "Runs a model prompt once for every item in a list variable, all in parallel, and collects the results into a list (LangGraph Send / map-reduce).",
+    usage: "Use to summarise each document, research each topic or grade each answer. Use {{item}} in the prompt.",
+    icon: "Shuffle",
+    flowIn: true,
+    flowOut: OUT,
+    slots: [{ id: "model", kind: "model", label: "Model", required: true }],
+    fields: [
+      { key: "name", label: "Step name", type: "text", required: true },
+      { key: "items", label: "List variable", type: "variable", required: true, help: "A list variable (or a text variable with one item per line)." },
+      { key: "prompt", label: "Prompt for each item", type: "textarea", required: true, help: "{{item}} is the current item; other {{variables}} work too." },
+      { key: "outputVar", label: "Save results to variable", type: "text", required: true },
+      { key: "maxConcurrency", label: "Max at once", type: "number", min: 1, max: 50, advanced: true, placeholder: "All at once" },
+    ],
+    defaults: { name: "for_each", items: "", prompt: "Summarise this in one sentence:\n\n{{item}}", outputVar: "results", maxConcurrency: "" },
+    availability: "ready",
+    packages: ["@langchain/langgraph"],
+  },
+  {
+    type: "graph.subgraph",
+    category: "graph",
+    group: "Structure",
+    label: "Sub-workflow",
+    description: "Runs another of your workflows as one step (a LangGraph subgraph) and continues with its answer.",
+    usage: "Use to reuse a workflow you already built, or to split a big system into parts that each team owns.",
+    icon: "Layers",
+    flowIn: true,
+    flowOut: OUT,
+    fields: [
+      { key: "name", label: "Step name", type: "text", required: true },
+      { key: "projectId", label: "Workflow to run", type: "project", required: true },
+      { key: "outputVar", label: "Save its answer to variable", type: "text", placeholder: "Leave empty to add it to the conversation" },
+    ],
+    defaults: { name: "sub_workflow", projectId: "", outputVar: "" },
+    availability: "ready",
+    packages: ["@langchain/langgraph"],
+  },
+
   // ───────────────────────── Models
   ...PROVIDERS.map(modelDef),
 
@@ -696,8 +850,23 @@ export const COMPONENTS: ComponentDef[] = [
     usage: "Connect to an agent's Memory slot. Test runs keep the memories in this browser; exported code uses the LangGraph store (pass user_id to the API to scope them per user).",
     icon: "Database",
     provides: "memory",
-    fields: [{ key: "namespace", label: "Namespace", type: "text", help: "Groups stored items, e.g. users" }],
-    defaults: { namespace: "memories" },
+    fields: [
+      { key: "namespace", label: "Namespace", type: "text", help: "Groups stored items, e.g. users" },
+      {
+        key: "storage",
+        label: "Store in",
+        type: "select",
+        options: [
+          { value: "memory", label: "Memory (InMemoryStore) — for development" },
+          { value: "postgres", label: "Postgres (PostgresStore)" },
+          { value: "redis", label: "Redis (RedisStore)" },
+          { value: "mongodb", label: "MongoDB (MongoDBStore)" },
+        ],
+        help: "Where exported code keeps long-term memories.",
+      },
+      { key: "connectionEnv", label: "Connection string env var", type: "text", showIf: { key: "storage", equals: ["postgres", "redis", "mongodb"] } },
+    ],
+    defaults: { namespace: "memories", storage: "memory", connectionEnv: "DATABASE_URL" },
     availability: "ready",
     packages: ["@langchain/langgraph"],
   },
@@ -705,14 +874,27 @@ export const COMPONENTS: ComponentDef[] = [
     type: "memory.persistent",
     category: "memory",
     label: "Persistent Memory",
-    description: "Durable conversation checkpoints stored in Postgres with PostgresSaver.",
-    usage: "Use in production so threads survive restarts and can be resumed.",
+    description: "Durable checkpoints in a real database (Postgres, SQLite, Redis or MongoDB), so conversations survive restarts, can be resumed after approvals and replayed with time travel.",
+    usage: "Use in production. Pick the database you already run; the connection string is read from an environment variable.",
     icon: "HardDrive",
     provides: "memory",
-    fields: [{ key: "connectionEnv", label: "Connection string env var", type: "text", help: "Read from the environment at runtime — never hard-coded." }],
-    defaults: { connectionEnv: "DATABASE_URL" },
+    fields: [
+      {
+        key: "backend",
+        label: "Database",
+        type: "select",
+        options: [
+          { value: "postgres", label: "Postgres — PostgresSaver" },
+          { value: "sqlite", label: "SQLite file — SqliteSaver" },
+          { value: "redis", label: "Redis — RedisSaver" },
+          { value: "mongodb", label: "MongoDB — MongoDBSaver" },
+        ],
+      },
+      { key: "connectionEnv", label: "Connection string env var", type: "text", help: "Read from the environment at runtime — never hard-coded. For SQLite, a file path like ./checkpoints.db." },
+    ],
+    defaults: { backend: "postgres", connectionEnv: "DATABASE_URL" },
     availability: "ready",
-    availabilityNote: "Test runs keep the conversation in this browser; exported code stores checkpoints in Postgres.",
+    availabilityNote: "Test runs keep checkpoints in this browser; exported code stores them in your database.",
     packages: ["@langchain/langgraph-checkpoint-postgres"],
   },
   {
@@ -1115,6 +1297,7 @@ export const COMPONENTS: ComponentDef[] = [
   },
 
   // ───────────────────────── Middleware (LangChain agent middleware)
+  ...GUARDRAILS,
   ...MIDDLEWARE,
 
   // ───────────────────────── Logic
@@ -1134,8 +1317,21 @@ export const COMPONENTS: ComponentDef[] = [
       { key: "ttsModel", label: "Text-to-speech model", type: "select", options: TTS_MODELS, showIf: { key: "voice", equals: [true] } },
       { key: "ttsVoice", label: "Voice", type: "select", options: TTS_VOICES, showIf: { key: "voice", equals: [true] } },
       { key: "ttsInstructions", label: "Speaking style", type: "textarea", placeholder: "Warm, upbeat and concise. Speak clearly.", help: "Tone, accent, pace. Used by GPT-4o mini TTS.", showIf: { key: "voice", equals: [true] } },
+      { key: "recursionLimit", label: "Max steps per run", type: "number", min: 1, max: 1000, advanced: true, help: "LangGraph recursion limit — stops runaway loops." },
+      {
+        key: "durability",
+        label: "Save progress",
+        type: "select",
+        advanced: true,
+        options: [
+          { value: "async", label: "After each step, in the background (default)" },
+          { value: "sync", label: "After each step, before continuing (safest)" },
+          { value: "exit", label: "Only when the run ends (fastest)" },
+        ],
+        help: "LangGraph durability mode — how often checkpoints are written. Matters with a checkpointer.",
+      },
     ],
-    defaults: { sample: "Hello! What can you do?", voice: false, sttModel: "gpt-4o-mini-transcribe", ttsModel: "gpt-4o-mini-tts", ttsVoice: "coral", ttsInstructions: "", language: "" },
+    defaults: { recursionLimit: 50, durability: "async", sample: "Hello! What can you do?", voice: false, sttModel: "gpt-4o-mini-transcribe", ttsModel: "gpt-4o-mini-tts", ttsVoice: "coral", ttsInstructions: "", language: "" },
     availability: "ready",
   },
   {
@@ -1265,6 +1461,25 @@ export const COMPONENTS: ComponentDef[] = [
     packages: ["@langchain/langgraph"],
   },
 
+  {
+    type: "logic.guardrail",
+    category: "guardrails",
+    group: "Steps",
+    label: "Guardrail Check",
+    description: "Checks the latest message (or a variable) with the guardrails you connect and routes to Pass or Blocked.",
+    usage: "Use in custom flows: put it before an agent to screen input, or after one to screen the answer.",
+    icon: "ShieldCheck",
+    flowIn: true,
+    flowOut: [
+      { id: "pass", kind: "flow", label: "Pass" },
+      { id: "blocked", kind: "flow", label: "Blocked" },
+    ],
+    slots: [{ id: "guardrails", kind: "middleware", label: "Guardrails", required: true, multiple: true }],
+    fields: [SUBJECT_FIELD, { key: "where", label: "Treat the text as", type: "select", options: [{ value: "input", label: "User input" }, { value: "output", label: "Agent answer" }] }],
+    defaults: { subject: "", where: "input" },
+    availability: "ready",
+  },
+
   // ───────────────────────── Skills & plugins
   {
     type: "skill.add",
@@ -1361,6 +1576,19 @@ function OPERATORS() {
 }
 
 export const OPERATOR_OPTIONS = OPERATORS();
+
+/** Fault tolerance and caching for every step of the graph (LangGraph node policies). */
+const NODE_POLICY_FIELDS: ConfigField[] = [
+  { key: "retryAttempts", label: "Retry on failure", type: "number", min: 0, max: 10, advanced: true, placeholder: "No retries", help: "LangGraph retry policy: try this step again (with backoff) when it throws — e.g. a flaky API." },
+  { key: "timeoutMs", label: "Step timeout (ms)", type: "number", min: 100, advanced: true, placeholder: "No timeout", help: "Fails (and retries) the step if one attempt takes longer than this." },
+  { key: "cacheTtl", label: "Cache result (seconds)", type: "number", min: 0, advanced: true, placeholder: "Off", help: "LangGraph node cache: reuse this step's result when it gets the same input again." },
+];
+for (const c of COMPONENTS) {
+  if (!c.flowIn || c.category === "logic" || c.type === "logic.guardrail") continue;
+  if (c.category === "graph" || c.category === "agents") {
+    c.fields = [...c.fields, ...NODE_POLICY_FIELDS.filter((f) => !c.fields.some((x) => x.key === f.key))];
+  }
+}
 
 const BY_TYPE = new Map(COMPONENTS.map((c) => [c.type, c]));
 

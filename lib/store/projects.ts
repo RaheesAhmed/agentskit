@@ -30,7 +30,7 @@ function blankWorkflow(): Workflow {
   return {
     nodes: [
       { id: "input", type: "logic.input", position: { x: 0, y: 120 }, data: { label: "Input", config: { sample: "Hello! What can you do?" } } },
-      { id: "output", type: "logic.output", position: { x: 760, y: 120 }, data: { label: "Output", config: { format: "text" } } },
+      { id: "output", type: "logic.output", position: { x: 640, y: 120 }, data: { label: "Output", config: { format: "text" } } },
     ],
     edges: [],
   };
