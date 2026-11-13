@@ -24,7 +24,7 @@ No sign-up — projects and history are stored locally in your browser.
 - **Production controls** — per-model retries, timeouts, max parallel requests and response caching; a requests-per-minute Rate Limit middleware; model/tool call limits, fallbacks and retries.
 - **Ready to deploy** — the export includes a Hono API server, Dockerfile, `vercel.json` + `api/` entry for Vercel, `langgraph.json` for LangGraph Studio / Agent Server / Agent Chat UI, Vitest tests, a Mermaid diagram (`GRAPH.md`, `npm run graph`) and a time-travel CLI (`npm run history`).
 - **Code export** — a strict **TypeScript** project (or plain JavaScript) split into models, tools, MCP, knowledge, memory, agents and a LangGraph graph, with `package.json`, `tsconfig.json`, `.env.example` and README, downloadable as a zip.
-- **Templates, history and settings** — 8 editable templates, a local activity timeline, theme/editor preferences, and JSON backup/restore.
+- **Templates, history and settings** — 18 editable templates (Groq by default), including eight end-to-end showcases that together use every component: Travel Concierge, Content Studio, Secure Support Desk, Investment Committee, LangChain Docs Expert, Deep Research Analyst, Incident Analyst and Release Manager; a local activity timeline, theme/editor preferences, and JSON backup/restore.
 
 ## Development
 

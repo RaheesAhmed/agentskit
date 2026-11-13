@@ -165,13 +165,13 @@ export function validateWorkflow(wf: Workflow): ValidationResult {
   }
 
   // Human approval needs a checkpointer
-  const approvals = wf.nodes.filter((n) => n.type === "logic.approval" && reachable.has(n.id));
+  const approvals = wf.nodes.filter((n) => (n.type === "logic.approval" || n.type === "graph.askHuman") && reachable.has(n.id));
   const hasCheckpointer = g
     .memoryNodes()
     .some((m) => ["memory.checkpoint", "memory.conversation", "memory.persistent", "memory.shortTerm"].includes(m.type));
   if (approvals.length && !hasCheckpointer) {
     approvals.forEach((a) =>
-      add("error", `${a.data.label} pauses the run, which needs a checkpointer.`, a.id, "Attach Checkpoint Memory to any agent."),
+      add("error", `${a.data.label} pauses the run, which needs a checkpointer.`, a.id, "Attach Checkpoint Memory to an agent, or to the Input's Checkpointer slot."),
     );
   }
 

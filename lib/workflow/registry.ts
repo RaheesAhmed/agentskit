@@ -1309,6 +1309,8 @@ export const COMPONENTS: ComponentDef[] = [
     usage: "Every workflow needs exactly one Input.",
     icon: "LogIn",
     flowOut: OUT,
+    // The graph's checkpointer, for flows without an agent (interrupts, time travel, durability).
+    slots: [{ id: "memory", kind: "memory", label: "Checkpointer" }],
     fields: [
       { key: "sample", label: "Sample input", type: "textarea", help: "Pre-filled in the test panel and the exported CLI." },
       { key: "voice", label: "Voice conversation", type: "toggle", help: "Talk to the agent and hear it answer: speech-to-text → your workflow → text-to-speech (OpenAI audio). Adds a mic to the test panel and a voice server to the export." },

@@ -140,7 +140,7 @@ export function generateProject(input: Project, opts: GenerateOptions = {}): Gen
   const used = g.usedNodes();
   const nodes = project.workflow.nodes.filter((n) => used.has(n.id));
   const deps = new Set<string>(["langchain", "@langchain/core", "@langchain/langgraph", "zod", "dotenv"]);
-  const devDeps = new Set<string>(ts ? ["typescript", "tsx", "@types/node", "vitest"] : ["vitest"]);
+  const devDeps = new Set<string>(ts ? ["typescript", "tsx", "@types/node", "vitest", "vite"] : ["vitest", "vite"]);
   const versions: Record<string, string> = { ...PACKAGE_VERSIONS };
   const env = new Map<string, string>();
   const warnings: string[] = [];
@@ -1773,7 +1773,7 @@ ${mcpServers.length ? "      await mcp.close();\n" : ""}      process.exit(0);
   const dockerfile = `FROM node:22-slim
 WORKDIR /app
 ENV NODE_ENV=production
-COPY package*.json ./
+COPY package*.json .npmrc* ./
 RUN npm install --no-audit --no-fund
 COPY . .
 EXPOSE 8000
@@ -1945,7 +1945,27 @@ export async function loadDocuments({ files = [], urls = [] }${T(": { files?: st
     }
     return body.join("\n");
   });
-  const helpersFile = helperList.length ? `${[...helperImportLines].join("\n")}${helperImportLines.size ? "\n\n" : ""}${helperBodies.join("\n\n")}\n` : "";
+  // Merge named imports from the same module so two helpers never import a name twice.
+  const mergedImports = (() => {
+    const named = new Map<string, Set<string>>();
+    const other: string[] = [];
+    for (const line of helperImportLines) {
+      const m = /^import (type )?\{([^}]*)\} from (".*?");$/.exec(line);
+      if (!m) {
+        if (!other.includes(line)) other.push(line);
+        continue;
+      }
+      const key = `${m[1] ?? ""}${m[3]}`;
+      const set = named.get(key) ?? new Set<string>();
+      m[2].split(",").map((x) => x.trim()).filter(Boolean).forEach((x) => set.add(x));
+      named.set(key, set);
+    }
+    return [...other, ...[...named.entries()].map(([key, set]) => {
+      const isType = key.startsWith("type ");
+      return `import ${isType ? "type " : ""}{ ${[...set].join(", ")} } from ${isType ? key.slice(5) : key};`;
+    })];
+  })();
+  const helpersFile = helperList.length ? `${mergedImports.join("\n")}${mergedImports.length ? "\n\n" : ""}${helperBodies.join("\n\n")}\n` : "";
 
   // ── skills
   const skillFiles: GeneratedFile[] = nodes
@@ -2062,10 +2082,12 @@ export const OPTIONS = handle;
     return lines.join("\n");
   })();
   const graphDoc = `# ${project.name} — graph\n\nThe workflow as LangGraph runs it (generated from the canvas). GitHub and most editors render this diagram.\n\n\`\`\`mermaid\n${mermaid}\n\`\`\`\n\nTo print the compiled graph itself, run \`npm run graph\`.\n`;
+  /** The compiled graph: createAgent/createDeepAgent expose it as `.graph`. */
+  const G = singleAgent ? "graph.graph" : "graph";
   const visualizeFile = `import { graph } from "./graph.js";
 
 // Prints the compiled LangGraph as a Mermaid diagram — paste it into https://mermaid.live
-const drawable = await graph.getGraphAsync();
+const drawable = await ${G}.getGraphAsync();
 console.log(drawable.drawMermaid());
 `;
   // A structural test that needs no API keys, plus an end-to-end test you can opt into.
@@ -2081,7 +2103,7 @@ ${
   importSafe
     ? `  it("builds the graph with every step", async () => {
     const { graph } = await import("../src/graph.js");
-    const drawable = await graph.getGraphAsync();
+    const drawable = await ${G}.getGraphAsync();
     const nodes = Object.keys(drawable.nodes);
     for (const name of ${JSON.stringify(singleAgent ? [] : flow.map((n) => gName(n)))}) expect(nodes).toContain(name);
   });
@@ -2126,7 +2148,7 @@ const [checkpointId, newMessage] = process.argv.slice(2);
 const thread = { configurable: { thread_id: process.env.THREAD_ID ?? DEFAULT_THREAD_ID } };
 
 if (!checkpointId) {
-  for await (const snapshot of graph.getStateHistory(thread)) {
+  for await (const snapshot of ${G}.getStateHistory(thread)) {
     const messages = (snapshot.values${T(" as { messages?: { text?: string }[] }")}).messages ?? [];
     const id = snapshot.config.configurable?.checkpoint_id;
     console.log(\`\${id}  step \${snapshot.metadata?.step ?? "?"}  next: [\${snapshot.next.join(", ")}]  \${(messages.at(-1)?.text ?? "").slice(0, 60)}\`);
@@ -2135,9 +2157,9 @@ if (!checkpointId) {
   let config${T(": RunnableConfig")} = { configurable: { ...thread.configurable, checkpoint_id: checkpointId } };
   if (newMessage) {
     // Fork: write an edited state as a new checkpoint, then continue from it.
-    config = await graph.updateState(config, { messages: [{ role: "user", content: newMessage }] });
+    config = await ${G}.updateState(config, { messages: [{ role: "user", content: newMessage }] });
   }
-  const result = await graph.invoke(null, config);
+  const result = await ${G}.invoke(null, config);
   console.log(result.messages.at(-1)?.text ?? "");
 }
 `;
@@ -2163,6 +2185,8 @@ if (!checkpointId) {
   files.push({ path: ".env.example", content: envExample, language: "shell" });
   files.push({ path: "langgraph.json", content: langgraphJson + "\n", language: "json" });
   files.push({ path: ".gitignore", content: "node_modules\n.env\n.vercel\n", language: "text" });
+  // @langchain/community declares optional peers (e.g. Stagehand) that pin old zod/dotenv; without this npm install fails.
+  if (deps.has("@langchain/community")) files.push({ path: ".npmrc", content: "legacy-peer-deps=true\n", language: "text" });
   files.push({ path: `api/index.${ext}`, content: vercelEntry, language: lang }, { path: "vercel.json", content: vercelJson + "\n", language: "json" });
   files.push({ path: src("visualize"), content: visualizeFile, language: lang }, { path: "GRAPH.md", content: graphDoc, language: "markdown" });
   files.push({ path: `test/graph.test.${ext}`, content: testFile, language: lang });
