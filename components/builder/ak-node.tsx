@@ -200,7 +200,9 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
       {run && (run.status === "success" || run.status === "error" || run.status === "waiting") && (
         <button
           className={cn(
-            "nodrag nopan animate-pop absolute -top-3 right-3 z-10 flex h-6 items-center gap-1 rounded-full border bg-panel px-2 text-[10.5px] font-semibold shadow-soft transition-colors",
+            "nodrag nopan animate-pop absolute -top-3 right-3 z-10 flex h-6 items-center gap-1 rounded-full border bg-panel px-2 text-[10.5px] font-semibold transition-colors",
+            // A ring in the canvas colour cuts a small curved gap in the node border around the badge.
+            "shadow-[0_0_0_4px_var(--canvas)]",
             run.status === "error" ? "border-err/50 text-err hover:bg-err/10" : run.status === "waiting" ? "border-warn/50 text-warn hover:bg-warn/10" : "border-ok/50 text-ok hover:bg-ok/10",
           )}
           onClick={(e) => {
