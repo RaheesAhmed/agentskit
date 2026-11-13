@@ -7,7 +7,7 @@ import type { PortKind, StateVar, Workflow, WorkflowEdge, WorkflowNode } from ".
 import { uid } from "../utils";
 import { logActivity } from "../store/history";
 import { getSettings } from "../store/settings";
-import type { RunEvent, RunMessage } from "../runtime/events";
+import type { RunEvent, RunMessage, RunRequest } from "../runtime/events";
 
 export interface AkNodeData extends Record<string, unknown> {
   kind: string;
@@ -116,6 +116,11 @@ interface BuilderState {
   highlight: string | null;
   picker: PickerRequest | null;
   openPicker: (p: PickerRequest | null) => void;
+  /** State saved before each step of the last run, by node id (time travel) */
+  checkpoints: Record<string, Extract<RunEvent, { type: "checkpoint" }>>;
+  /** A replay the output viewer asked the test panel to start */
+  pendingReplay: NonNullable<RunRequest["replay"]> | null;
+  requestReplay: (r: NonNullable<RunRequest["replay"]> | null) => void;
   /** Node whose run output is shown in the output viewer */
   outputNode: string | null;
   openOutput: (id: string | null) => void;
@@ -250,6 +255,9 @@ export const useBuilder = create<BuilderState>((set, get) => ({
   openPicker: (p) => set({ picker: p }),
   outputNode: null,
   openOutput: (id) => set({ outputNode: id }),
+  checkpoints: {},
+  pendingReplay: null,
+  requestReplay: (r) => set({ pendingReplay: r, outputNode: null }),
 
   load: (projectId, name, wf) =>
     set({
@@ -266,6 +274,7 @@ export const useBuilder = create<BuilderState>((set, get) => ({
       stream: [],
       activeEdges: [],
       outputNode: null,
+      checkpoints: {},
     }),
 
   setName: (name) => set({ projectName: name }),
@@ -441,7 +450,7 @@ export const useBuilder = create<BuilderState>((set, get) => ({
 
   setHighlight: (id) => set({ highlight: id }),
 
-  resetRun: () => set({ runs: {}, runEvents: [], stream: [], runStartedAt: Date.now(), activeEdges: [], outputNode: null }),
+  resetRun: () => set({ runs: {}, runEvents: [], stream: [], runStartedAt: Date.now(), activeEdges: [], outputNode: null, checkpoints: {} }),
 
   applyRunEvent: (e) => get().applyRunEvents([e]),
 
@@ -449,6 +458,7 @@ export const useBuilder = create<BuilderState>((set, get) => ({
     if (!batch.length) return;
     set((s) => {
       const runs = { ...s.runs };
+      let checkpoints = s.checkpoints;
       let activeEdges = s.activeEdges;
       const logged: RunEvent[] = [];
       const touch = (id: string) => (runs[id] = { ...(runs[id] ?? { status: "running" }) });
@@ -482,6 +492,11 @@ export const useBuilder = create<BuilderState>((set, get) => ({
             const prev = runs[e.nodeId];
             row(e, "node_end", s.nodes.find((n) => n.id === e.nodeId)?.data.label ?? "step", e.detail ?? (e.output ?? "").slice(0, 300));
             runs[e.nodeId] = { ...prev, status: "success", output: e.output ?? prev?.live, detail: e.detail, durationMs: e.durationMs, step: undefined };
+            break;
+          }
+          case "checkpoint": {
+            if (checkpoints === s.checkpoints) checkpoints = { ...s.checkpoints };
+            for (const id of e.frontier) checkpoints[id] = e;
             break;
           }
           case "node_data": {
@@ -576,9 +591,9 @@ export const useBuilder = create<BuilderState>((set, get) => ({
             for (const [k, v] of Object.entries(runs)) if (v.status === "running") runs[k] = { ...v, status: "error", error: "Run stopped" };
             break;
         }
-        logged.push(e);
+        if (e.type !== "checkpoint") logged.push(e);
       }
-      return { runs, stream, runEvents: logged.length ? [...s.runEvents, ...logged] : s.runEvents, activeEdges };
+      return { runs, checkpoints, stream, runEvents: logged.length ? [...s.runEvents, ...logged] : s.runEvents, activeEdges };
     });
   },
 }));

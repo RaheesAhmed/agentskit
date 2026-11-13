@@ -24,7 +24,8 @@ export type CategoryId =
   | "rag"
   | "logic"
   | "skills"
-  | "middleware";
+  | "middleware"
+  | "guardrails";
 
 export type FieldType =
   | "text"
@@ -41,7 +42,8 @@ export type FieldType =
   | "code"
   | "combo"
   | "files"
-  | "variable";
+  | "variable"
+  | "project";
 
 export interface FieldOption {
   value: string;

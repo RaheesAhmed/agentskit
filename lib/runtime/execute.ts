@@ -27,6 +27,7 @@ import { ChatOpenAI } from "@langchain/openai";
 import type { MCPAdapter } from "@langchain/mcp-adapters";
 import { streamAgent, type StreamableAgent } from "./stream-agent";
 import { rateLimitMiddleware } from "./rate-limit";
+import { checkGuardrail, guardrailMiddleware, type GuardrailConfig } from "./guardrails";
 import { memoryTools } from "./memory-tools";
 import { Command, InMemoryStore, type MemorySaver } from "@langchain/langgraph";
 import { restoreSaver, serializeSaver } from "./checkpoint";
@@ -167,11 +168,29 @@ class RunContext {
         this.pendingResume = { nodeId: node.id, decision: r.decision, threadId: r.agent.threadId, count: r.agent.count };
         this.emit({ type: "log", level: "info", nodeId: node.id, message: `Reviewer ${r.decision} the tool call${r.agent.count === 1 ? "" : "s"}.` });
         frontier = [node.id, ...r.frontier];
+      } else if (node.type === "graph.askHuman") {
+        const answer = String(r.answer ?? "");
+        const outVar = toIdent(cfg<string>(node, "outputVar", ""), "");
+        this.emit({ type: "node_start", nodeId: node.id, label: node.data.label, at: Date.now() });
+        this.emit({ type: "node_end", nodeId: node.id, durationMs: 0, output: answer, detail: "Answer from a person" });
+        if (outVar) this.vars[outVar] = answer;
+        else this.messages.push({ role: "user", content: answer });
+        this.emit({ type: "node_data", nodeId: node.id, ...(outVar ? { vars: { [outVar]: answer } } : { messages: [{ role: "user", content: answer }] }), next: this.g.next(node.id).map((n) => n.data.label) });
+        frontier = [...r.frontier, ...this.g.next(node.id).map((n) => n.id)];
       } else {
         this.emit({ type: "node_start", nodeId: node.id, label: node.data.label, at: Date.now() });
         this.emit({ type: "node_end", nodeId: node.id, durationMs: 0, output: r.decision === "approved" ? "Approved" : "Rejected", detail: "Decision from reviewer" });
         frontier = [...r.frontier, ...this.g.next(node.id, r.decision).map((n) => n.id)];
       }
+    } else if (this.req.replay) {
+      // Time travel: continue from a saved checkpoint, possibly with edited state.
+      const r = this.req.replay;
+      this.messages = r.messages;
+      this.iterations = r.iterations ?? {};
+      this.vars = { ...this.vars, ...(r.vars ?? {}) };
+      frontier = r.frontier.filter((id) => this.g.node(id));
+      if (!frontier.length) throw new Error("That step no longer exists in this workflow.");
+      this.emit({ type: "log", level: "info", message: `Time travel: replaying from ${frontier.map((id) => this.g.node(id)!.data.label).join(", ")}.` });
     } else {
       this.messages = [...(this.req.history ?? []), { role: "user", content: this.req.input }];
       frontier = [input.id];
@@ -182,10 +201,15 @@ class RunContext {
     let steps = 0;
     while (frontier.length) {
       if (signal.aborted) throw new Error("Run cancelled.");
-      if (++steps > MAX_STEPS) throw new Error(`Stopped after ${MAX_STEPS} steps — the workflow may be looping forever.`);
+      const limit = Math.min(MAX_STEPS * 4, Number(input?.data.config.recursionLimit) || MAX_STEPS);
+      if (++steps > limit) throw new Error(`Stopped after ${limit} steps (Max steps per run) — the workflow may be looping forever.`);
 
       const batch = [...new Set(frontier)];
       frontier = [];
+      if (!this.req.depth) {
+        const clip = (m: RunMessage) => ({ ...m, content: m.content.length > 20_000 ? m.content.slice(0, 20_000) : m.content });
+        this.emit({ type: "checkpoint", step: steps, frontier: batch, messages: this.messages.slice(-60).map(clip), vars: { ...this.vars }, iterations: { ...this.iterations } });
+      }
       const snapshot = [...this.messages];
       const results = await Promise.all(batch.map((id) => this.step(id, snapshot)));
 
@@ -226,6 +250,7 @@ class RunContext {
           nodeId: interrupted.nodeId,
           question: interrupted.interrupt.question,
           content: interrupted.interrupt.content,
+          kind: interrupted.interrupt.kind ?? "approval",
           resume: {
             nodeId: interrupted.nodeId,
             messages: this.messages,
@@ -270,7 +295,36 @@ class RunContext {
     return result;
   }
 
-  private async step(
+  /** Runs a step with its retry policy and timeout (LangGraph fault tolerance). */
+  private async step(id: string, snapshot: RunMessage[]): ReturnType<RunContext["stepOnce"]> {
+    const node = this.g.node(id)!;
+    const retries = Math.min(10, Number(node.data.config.retryAttempts) || 0);
+    const timeoutMs = Number(node.data.config.timeoutMs) || 0;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        if (!timeoutMs) return await this.stepOnce(id, snapshot);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new StepError(`${node.data.label} timed out after ${timeoutMs} ms`)), timeoutMs);
+        });
+        try {
+          return await Promise.race([this.stepOnce(id, snapshot), timeout]);
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch (err) {
+        if (attempt >= retries || this.signal?.aborted) {
+          if (timeoutMs && err instanceof StepError && /timed out/.test(err.message)) this.emit({ type: "node_error", nodeId: id, message: err.message });
+          throw err;
+        }
+        const wait = 500 * 2 ** attempt;
+        this.emit({ type: "log", level: "warn", nodeId: id, message: `${node.data.label} failed — retrying in ${wait} ms (attempt ${attempt + 2} of ${retries + 1}).` });
+        await new Promise((r) => setTimeout(r, wait));
+      }
+    }
+  }
+
+  private async stepOnce(
     id: string,
     snapshot: RunMessage[],
   ): Promise<{
@@ -278,7 +332,7 @@ class RunContext {
     next: string[];
     messages?: RunMessage[];
     vars?: Record<string, unknown>;
-    interrupt?: { question: string; content: string };
+    interrupt?: { question: string; content: string; kind?: "approval" | "question" };
     agentPause?: { threadId: string; count: number };
   }> {
     const node = this.g.node(id)!;
@@ -323,6 +377,26 @@ class RunContext {
           done(undefined, `Condition was ${ok ? "true" : "false"}`);
           return { nodeId: id, next: follow(ok ? "true" : "false") };
         }
+        case "logic.guardrail": {
+          const guards = this.g.slot(id, "guardrails").filter((m) => m.type.startsWith("guardrail."));
+          const where = cfg<string>(node, "where", "input") === "output" ? "output" : "input";
+          let text = subject();
+          for (const gNode of guards) {
+            const gc = await this.guardrailConfig(gNode);
+            const r = await checkGuardrail(text, gc, where);
+            if (r.ok) continue;
+            if (gc.action === "redact" && r.text !== undefined) {
+              text = r.text;
+              this.emit({ type: "log", level: "warn", nodeId: id, message: `${gNode.data.label}: redacted text that ${r.reason}.` });
+              continue;
+            }
+            if (gc.action === "error") throw new Error(`${gNode.data.label} blocked the ${where}: ${r.reason}`);
+            done(undefined, `Blocked by ${gNode.data.label}: ${r.reason}`);
+            return { nodeId: id, next: follow("blocked"), messages: [{ role: "assistant", content: gc.message || "Sorry, I can't help with that request." }], vars: { guardrail_reason: r.reason } };
+          }
+          done(text === subject() ? undefined : text, `Passed ${guards.length} guardrail${guards.length === 1 ? "" : "s"}`);
+          return { nodeId: id, next: follow("pass"), ...(text !== subject() ? { messages: [{ role: where === "input" ? "user" : "assistant", content: text }] } : {}) };
+        }
         case "logic.loop": {
           const count = (this.iterations[id] ?? 0) + 1;
           this.iterations[id] = count;
@@ -350,6 +424,89 @@ class RunContext {
         case "logic.approval": {
           done(undefined, "Waiting for a reviewer");
           return { nodeId: id, next: [], interrupt: { question: cfg(node, "question", "Approve?"), content: lastText } };
+        }
+        case "graph.map": {
+          const model = await this.modelFor(node);
+          const listName = toIdent(cfg<string>(node, "items", ""), "");
+          const raw = listName ? this.vars[listName] : lastText;
+          const items: unknown[] = Array.isArray(raw) ? raw : String(raw ?? "").split("\n").map((x) => x.trim()).filter(Boolean);
+          const outVar = toIdent(cfg<string>(node, "outputVar", "results"), "results");
+          const limit = Math.max(1, Number(node.data.config.maxConcurrency) || items.length || 1);
+          const template = cfg<string>(node, "prompt", "{{item}}");
+          const results: string[] = new Array(items.length).fill("");
+          let next = 0;
+          let finished = 0;
+          const worker = async () => {
+            while (next < items.length) {
+              const i = next++;
+              const item = items[i];
+              const prompt = renderTemplate(template, { input: this.req.input ?? "", last: lastText, vars: { ...this.vars, item: typeof item === "string" ? item : JSON.stringify(item) } });
+              this.emit({ type: "step", nodeId: id, name: `item ${i + 1}`, status: "started", source: `item ${i + 1}` });
+              const res = await model.invoke([{ role: "user", content: prompt }], this.lc);
+              results[i] = typeof res.content === "string" ? res.content : (res.content as { text?: string }[]).map((c) => c.text ?? "").join("");
+              this.emitUsage(id, res as AIMessageChunk);
+              finished++;
+              this.emit({ type: "step", nodeId: id, name: `item ${i + 1}`, status: "completed", source: `item ${i + 1}` });
+              this.emit({ type: "log", level: "info", nodeId: id, message: `${node.data.label}: ${finished}/${items.length} done` });
+            }
+          };
+          await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+          done(results.map((r, i) => `${i + 1}. ${r}`).join("\n\n"), `${items.length} item${items.length === 1 ? "" : "s"} processed in parallel`);
+          return { nodeId: id, next: follow(), vars: { [outVar]: results } };
+        }
+        case "graph.subgraph": {
+          const childId = cfg<string>(node, "projectId", "");
+          const child = this.req.subworkflows?.[childId];
+          if (!child) throw new Error("Choose a saved workflow for this step (it may have been deleted).");
+          if ((this.req.depth ?? 0) >= 3) throw new Error("Sub-workflows can be nested at most 3 levels deep.");
+          const source = child.name;
+          let output = "";
+          let failure = "";
+          await executeWorkflow(
+            { ...this.req, workflow: child.workflow, input: lastText, history: [], resume: undefined, replay: undefined, tracing: undefined, depth: (this.req.depth ?? 0) + 1 },
+            (e) => {
+              switch (e.type) {
+                case "token":
+                case "reasoning":
+                case "tool_start":
+                case "tool_end":
+                case "tool_args":
+                case "usage":
+                  this.emit({ ...e, nodeId: id, source: e.source ? `${source} → ${e.source}` : source } as RunEvent);
+                  break;
+                case "node_start":
+                  this.emit({ type: "step", nodeId: id, name: e.label, status: "started", source });
+                  break;
+                case "node_end":
+                  this.emit({ type: "step", nodeId: id, name: "step", status: "completed", source });
+                  break;
+                case "log":
+                  this.emit({ ...e, nodeId: id, message: `${source}: ${e.message}` });
+                  break;
+                case "done":
+                  output = e.output;
+                  break;
+                case "fatal":
+                  failure = e.message;
+                  break;
+                case "missing_credentials":
+                  failure = `${source} needs ${e.missing.map((m) => m.name).join(", ")}.`;
+                  break;
+                case "interrupt":
+                  failure = `${source} paused for a person — pauses inside sub-workflows only work in exported code.`;
+                  break;
+              }
+            },
+            this.signal ?? new AbortController().signal,
+          );
+          if (failure) throw new Error(failure);
+          const outVar = toIdent(cfg<string>(node, "outputVar", ""), "");
+          done(output, `Ran “${source}”`);
+          return outVar ? { nodeId: id, next: follow(), vars: { [outVar]: output } } : { nodeId: id, next: follow(), messages: [{ role: "assistant", content: output, name: toIdent(source) }] };
+        }
+        case "graph.askHuman": {
+          done(undefined, "Waiting for an answer");
+          return { nodeId: id, next: [], interrupt: { question: render(cfg(node, "question", "What should I do next?")), content: node.data.config.showContext === false ? "" : lastText, kind: "question" } };
         }
         case "graph.llm": {
           const model = await this.modelFor(node);
@@ -889,6 +1046,24 @@ class RunContext {
     return prompt;
   }
 
+  /** Settings of one guardrail component, with its judge model when it has one. */
+  private async guardrailConfig(n: WorkflowNode): Promise<GuardrailConfig> {
+    const c = n.data.config;
+    return {
+      name: n.data.label,
+      kind: n.type.slice("guardrail.".length) as GuardrailConfig["kind"],
+      checkInput: c.checkInput !== false,
+      checkOutput: !!c.checkOutput,
+      action: (c.action as GuardrailConfig["action"]) || "block",
+      message: String(c.message ?? ""),
+      words: (c.words as string[]) ?? [],
+      patterns: (c.patterns as string[]) ?? [],
+      maxChars: Number(c.maxChars) || 4000,
+      policy: String(c.policy ?? ""),
+      model: n.type === "guardrail.llm" && this.g.slot(n.id, "model").length ? ((await this.modelFor(n)) as unknown as BaseChatModel) : undefined,
+    };
+  }
+
   /** Middleware instances for an agent, mirroring the exported code. */
   private async middlewareFor(node: WorkflowNode): Promise<unknown[]> {
     const out: unknown[] = [];
@@ -905,6 +1080,11 @@ class RunContext {
     for (const mw of this.g.slot(node.id, "middleware")) {
       const c = mw.data.config;
       const exit = (c.exitBehavior as "end" | "error" | undefined) || "end";
+      if (mw.type.startsWith("guardrail.")) {
+        const gc = await this.guardrailConfig(mw);
+        out.push(guardrailMiddleware(gc, (where, reason) => this.emit({ type: "log", level: "warn", nodeId: node.id, message: `${mw.data.label} tripped on the ${where}: ${reason}` })));
+        continue;
+      }
       switch (mw.type) {
         case "middleware.humanInTheLoop": {
           // Approvals pause the run; DeepAgents take them as interruptOn instead.
