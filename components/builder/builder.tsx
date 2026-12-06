@@ -16,7 +16,7 @@ import {
 } from "@xyflow/react";
 import {
   ArrowLeft, Plus, Undo2, Redo2, ZoomIn, ZoomOut, Maximize, Workflow, ShieldCheck, Play, Code2, MoreHorizontal, PanelLeft, PanelRight,
-  Copy, Download, Trash2, Keyboard, Check, Loader2, CircleAlert, LayoutTemplate, Layers,
+  Copy, Download, Trash2, Keyboard, Check, Loader2, CircleAlert, LayoutTemplate, Layers, Compass,
 } from "lucide-react";
 import { useBuilder, toWorkflow, isValidConnection, findCompatibleConnection, type AkNode, type AkEdge } from "@/lib/builder/store";
 import { autoLayout } from "@/lib/builder/layout";
@@ -36,6 +36,7 @@ import { BottomPanel } from "./test-panel";
 import { ResizableBottom } from "./resizable-panel";
 import { ComponentPicker } from "./component-picker";
 import { TraceScrubber } from "./trace-scrubber";
+import { Tour } from "./tour";
 import { ExportDialog } from "./export-dialog";
 import { OutputViewer } from "./output-viewer";
 import { Button, buttonClass } from "../ui/button";
@@ -145,6 +146,20 @@ function BuilderInner({ project }: { project: Project }) {
   const [exporting, setExporting] = useState<Project | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [shortcuts, setShortcuts] = useState(false);
+  // First visit gets the walkthrough; the menu can bring it back.
+  const [tour, setTour] = useState(() => {
+    try {
+      return !localStorage.getItem("agentskit:tour:v1");
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    if (!tour) return;
+    try {
+      localStorage.setItem("agentskit:tour:v1", "1");
+    } catch {}
+  }, [tour]);
   const clipboard = useRef<{ nodes: AkNode[]; edges: AkEdge[] } | null>(null);
   const loadedFor = useRef<string | null>(null);
 
@@ -398,7 +413,7 @@ function BuilderInner({ project }: { project: Project }) {
           <span className="hidden lg:inline">Validate</span>
           {!validation.ok && <span className="rounded-full bg-err px-1.5 text-[10px] font-semibold text-white">{validation.errors}</span>}
         </Button>
-        <Button variant="outline" size="sm" onClick={() => setBottom((b) => (b === "test" ? null : "test"))} title="Test agent">
+        <Button variant="outline" size="sm" onClick={() => setBottom((b) => (b === "test" ? null : "test"))} title="Test agent" data-tour="test">
           <Play /> <span className="hidden sm:inline">Test</span>
         </Button>
         <Button variant="primary" size="sm" onClick={openExport} title="Export code">
@@ -426,6 +441,7 @@ function BuilderInner({ project }: { project: Project }) {
             },
             { label: "Download workflow JSON", icon: <Download />, onSelect: downloadJson },
             { label: "Keyboard shortcuts", icon: <Keyboard />, onSelect: () => setShortcuts(true), shortcut: "?" },
+            { label: "Take the tour", icon: <Compass />, onSelect: () => setTour(true) },
             "sep",
             { label: "Delete project", icon: <Trash2 />, danger: true, onSelect: () => setConfirmDelete(true) },
           ]}
@@ -442,7 +458,7 @@ function BuilderInner({ project }: { project: Project }) {
         </aside>
 
         <div className="flex min-w-0 flex-1 flex-col">
-          <div ref={wrapper} className="relative min-h-0 flex-1" onDragOver={(e) => (e.preventDefault(), (e.dataTransfer.dropEffect = "move"))} onDrop={onDrop}>
+          <div ref={wrapper} data-tour="canvas" className="relative min-h-0 flex-1" onDragOver={(e) => (e.preventDefault(), (e.dataTransfer.dropEffect = "move"))} onDrop={onDrop}>
             <ReactFlow<AkNode, AkEdge>
               nodes={nodes}
               edges={edges}
@@ -541,6 +557,7 @@ function BuilderInner({ project }: { project: Project }) {
 
       <ComponentPicker />
       <OutputViewer />
+      <Tour open={tour} onClose={() => setTour(false)} />
       {exporting && <ExportDialog project={exporting} onClose={() => setExporting(null)} />}
       <ConfirmDialog
         open={confirmDelete}
