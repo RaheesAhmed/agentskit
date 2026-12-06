@@ -533,7 +533,7 @@ function BuilderInner({ project }: { project: Project }) {
             <CanvasControls zoom={zoom} onArrange={arrange} onAdd={(x, y) => openPickerAt(x, y)} />
             <TraceScrubber />
             {explain && (
-              <div className="pointer-events-none absolute left-1/2 top-3 z-10 -translate-x-1/2 rounded-full border border-line bg-panel/95 px-3 py-1 text-[11px] font-medium text-muted shadow-soft backdrop-blur">
+              <div className="pointer-events-none absolute left-1/2 top-14 z-10 -translate-x-1/2 rounded-full border border-line bg-panel/95 px-3 py-1 text-[11px] font-medium text-muted shadow-soft backdrop-blur">
                 Explain mode · hover a step
               </div>
             )}

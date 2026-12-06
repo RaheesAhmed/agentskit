@@ -1,4 +1,5 @@
 import type { Project } from "../workflow/types";
+import { getComponent, flowOutputs } from "../workflow/registry";
 import { toIdent, uid } from "../utils";
 import { toAkEdge, toWorkflow, type AkEdge, type AkNode } from "./store";
 
@@ -47,8 +48,10 @@ export function groupAsSubgraph(opts: { nodes: AkNode[]; edges: AkEdge[]; ids: s
 
   const entries = new Set(incoming.map((e) => e.target));
   const exits = new Set(outgoing.map((e) => e.source));
-  if (!entries.size) for (const n of sel) if (!internal.some((e) => e.target === n.id)) entries.add(n.id);
-  if (!exits.size) for (const n of sel) if (!internal.some((e) => e.source === n.id)) exits.add(n.id);
+  const isFlow = (e: AkEdge) => e.sourceHandle !== "provides" && (e.targetHandle ?? "in") === "in";
+  // Without external flow edges, start from flow-capable sources and end at flow sinks.
+  if (!entries.size) for (const n of sel) if (!internal.some((e) => isFlow(e) && e.target === n.id) && getComponent(n.data.kind)?.flowIn) entries.add(n.id);
+  if (!exits.size) for (const n of sel) if (!internal.some((e) => isFlow(e) && e.source === n.id) && flowOutputs(n.data.kind, n.data.config).length) exits.add(n.id);
 
   const parentInput = nodes.find((n) => n.data.kind === "logic.input");
   const sample = String(parentInput?.data.config.sample ?? "Hello!");
