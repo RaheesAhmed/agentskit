@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Search, X, ChevronRight } from "lucide-react";
 import { COMPONENTS } from "@/lib/workflow/registry";
+import { RECIPES } from "@/lib/builder/recipes";
 import type { CategoryId, ComponentDef } from "@/lib/workflow/types";
 import { ComponentMark } from "../ui/component-mark";
 import { cn } from "@/lib/utils";
@@ -29,7 +30,7 @@ const OPEN_KEY = "agentskit:library:sections";
 const defaults = () => Object.fromEntries(SECTIONS.map((s) => [s.id, !!s.open]));
 
 /** The component library: one searchable list of every component, grouped by section. */
-export function ComponentLibrary({ onAdd, open, onOpenChange }: { onAdd: (type: string) => void; open: boolean; onOpenChange: (open: boolean) => void }) {
+export function ComponentLibrary({ onAdd, onRecipe, open, onOpenChange }: { onAdd: (type: string) => void; onRecipe?: (id: string) => void; open: boolean; onOpenChange: (open: boolean) => void }) {
   const [q, setQ] = useState("");
   const [expanded, setExpanded] = useState<Record<string, boolean>>(defaults);
   const [hover, setHover] = useState<ComponentDef | null>(null);
@@ -112,6 +113,24 @@ export function ComponentLibrary({ onAdd, open, onOpenChange }: { onAdd: (type: 
           )}
         </div>
       </div>
+
+      {!needle && onRecipe && (
+        <div className="border-t border-line px-1.5 py-1.5">
+          <div className="px-2 pb-1 text-[10.5px] font-medium text-faint">Recipes</div>
+          <div className="grid grid-cols-2 gap-1">
+            {RECIPES.map((r) => (
+              <button
+                key={r.id}
+                onClick={() => onRecipe(r.id)}
+                title={r.description}
+                className="press truncate rounded-md border border-line bg-subtle/50 px-2 py-1 text-left text-[11.5px] text-muted transition-colors hover:border-accent hover:bg-panel hover:text-fg"
+              >
+                {r.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="min-h-0 flex-1 overflow-y-auto border-t border-line px-1.5 py-1.5" onMouseLeave={() => setHover(null)}>
         {needle ? (

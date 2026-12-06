@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { useBuilder, toWorkflow, isValidConnection, findCompatibleConnection, type AkNode, type AkEdge } from "@/lib/builder/store";
 import { autoLayout } from "@/lib/builder/layout";
+import { RECIPES, instantiateRecipe } from "@/lib/builder/recipes";
 import { getProject, saveProject, duplicateProject, deleteProject, renameProject, importProjects } from "@/lib/store/projects";
 import { groupAsSubgraph } from "@/lib/builder/group";
 import { useSettings } from "@/lib/store/settings";
@@ -240,6 +241,21 @@ function BuilderInner({ project }: { project: Project }) {
     [centerPosition],
   );
 
+  /** Drops a pre-wired recipe fragment near the viewport centre. */
+  const addRecipe = useCallback(
+    (recipeId: string) => {
+      const recipe = RECIPES.find((r) => r.id === recipeId);
+      if (!recipe) return;
+      const { nodes: rn, edges: re } = instantiateRecipe(recipe, centerPosition());
+      const s = useBuilder.getState();
+      s.checkpoint("recipe");
+      useBuilder.setState((st) => ({ nodes: [...st.nodes, ...rn], edges: [...st.edges, ...re], revision: st.revision + 1 }));
+      useBuilder.getState().select(rn.map((n) => n.id));
+      toast(`Added “${recipe.name}”`, { description: recipe.hint });
+    },
+    [centerPosition],
+  );
+
   const focusNode = useCallback(
     (nodeId: string) => {
       const n = useBuilder.getState().nodes.find((x) => x.id === nodeId);
@@ -454,7 +470,7 @@ function BuilderInner({ project }: { project: Project }) {
       {/* ───────── Workspace */}
       <div className="relative flex min-h-0 flex-1">
         <aside className="relative z-20 flex h-full shrink-0" aria-label="Component library">
-          <ComponentLibrary onAdd={onAddFromLibrary} open={showLibrary} onOpenChange={setShowLibrary} />
+          <ComponentLibrary onAdd={onAddFromLibrary} onRecipe={addRecipe} open={showLibrary} onOpenChange={setShowLibrary} />
         </aside>
 
         <div className="flex min-w-0 flex-1 flex-col">
