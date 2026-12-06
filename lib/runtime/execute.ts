@@ -130,6 +130,8 @@ class RunContext {
   vars: Record<string, unknown> = {};
   /** LangGraph reducers declared on the workflow variables */
   private varReducers = new Map<string, StateReducer>();
+  /** The node a "pause before" breakpoint was just resumed at (it should now run). */
+  private resumeAt?: string;
   /** Conversation each sub-agent with memory has had during this run */
   private subHistory = new Map<string, RunMessage[]>();
 
@@ -165,7 +167,15 @@ class RunContext {
       this.vars = { ...this.vars, ...(r.vars ?? {}) };
       const node = this.g.node(r.nodeId);
       if (!node) throw new Error("The paused step no longer exists in this workflow.");
-      if (r.agent) {
+      if (r.breakpoint === "before") {
+        // Re-run the step the breakpoint paused in front of.
+        this.resumeAt = node.id;
+        this.emit({ type: "log", level: "info", nodeId: node.id, message: `Breakpoint cleared — continuing before ${node.data.label}.` });
+        frontier = [node.id, ...r.frontier];
+      } else if (r.breakpoint === "after") {
+        this.emit({ type: "log", level: "info", nodeId: node.id, message: `Breakpoint cleared — continuing after ${node.data.label}.` });
+        frontier = [...r.frontier];
+      } else if (r.agent) {
         // An agent paused on a tool approval: restore its checkpoint and run it again with the decision.
         this.saver = restoreSaver(r.agent.checkpoint);
         this.pendingResume = { nodeId: node.id, decision: r.decision, threadId: r.agent.threadId, count: r.agent.count };
@@ -260,6 +270,7 @@ class RunContext {
             iterations: this.iterations,
             vars: this.vars,
             frontier,
+            ...(interrupted.interrupt.breakpoint ? { breakpoint: interrupted.interrupt.breakpoint } : {}),
             ...(interrupted.agentPause && this.saver ? { agent: { checkpoint: serializeSaver(this.saver), threadId: interrupted.agentPause.threadId, count: interrupted.agentPause.count } } : {}),
           },
         });
@@ -323,15 +334,23 @@ class RunContext {
     const node = this.g.node(id)!;
     const retries = Math.min(10, Number(node.data.config.retryAttempts) || 0);
     const timeoutMs = Number(node.data.config.timeoutMs) || 0;
+    /** Static breakpoint (LangGraph interruptAfter): pause once the step has run. */
+    const withBreakpoint = async (run: () => ReturnType<RunContext["stepOnce"]>) => {
+      const r = await run();
+      if (!r.interrupt && cfg<boolean>(node, "pauseAfter", false)) {
+        r.interrupt = { question: `${node.data.label}: breakpoint`, content: "Paused after this step. Continue to go on.", kind: "breakpoint", breakpoint: "after" };
+      }
+      return r;
+    };
     for (let attempt = 0; ; attempt++) {
       try {
-        if (!timeoutMs) return await this.stepOnce(id, snapshot);
+        if (!timeoutMs) return await withBreakpoint(() => this.stepOnce(id, snapshot));
         let timer: ReturnType<typeof setTimeout> | undefined;
         const timeout = new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new StepError(`${node.data.label} timed out after ${timeoutMs} ms`)), timeoutMs);
         });
         try {
-          return await Promise.race([this.stepOnce(id, snapshot), timeout]);
+          return await Promise.race([withBreakpoint(() => this.stepOnce(id, snapshot)), timeout]);
         } finally {
           clearTimeout(timer);
         }
@@ -355,12 +374,17 @@ class RunContext {
     next: string[];
     messages?: RunMessage[];
     vars?: Record<string, unknown>;
-    interrupt?: { question: string; content: string; kind?: "approval" | "question" };
+    interrupt?: { question: string; content: string; kind?: "approval" | "question" | "breakpoint"; breakpoint?: "before" | "after" };
     agentPause?: { threadId: string; count: number };
   }> {
     const node = this.g.node(id)!;
     const t0 = Date.now();
     const lastText = snapshot.at(-1)?.content ?? "";
+    // Static breakpoint (LangGraph interruptBefore): pause before the step runs.
+    if (this.resumeAt === id) this.resumeAt = undefined;
+    else if (cfg<boolean>(node, "pauseBefore", false)) {
+      return { nodeId: id, next: [], interrupt: { question: `${node.data.label}: breakpoint`, content: "Paused before this step. Continue to run it.", kind: "breakpoint", breakpoint: "before" } };
+    }
     // What this step receives, so each step can be inspected after the run.
     this.emit({ type: "node_start", nodeId: id, label: node.data.label, at: t0, input: lastText.slice(0, 20_000) });
     const render = (template: string) => renderTemplate(template, { input: this.req.input ?? "", last: lastText, vars: this.vars });

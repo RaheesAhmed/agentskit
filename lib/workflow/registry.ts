@@ -1791,6 +1791,8 @@ const NODE_POLICY_FIELDS: ConfigField[] = [
   { key: "retryAttempts", label: "Retry policy — retries", type: "number", min: 0, max: 10, advanced: true, placeholder: "No retries", help: "LangGraph retry policy: try this step again (with backoff) when it throws — e.g. a flaky API." },
   { key: "timeoutMs", label: "Timeout (ms)", type: "number", min: 100, advanced: true, placeholder: "No timeout", help: "Fails (and retries) the step if one attempt takes longer than this." },
   { key: "cacheTtl", label: "Cache policy — TTL (s)", type: "number", min: 0, advanced: true, placeholder: "Off", help: "LangGraph node cache: reuse this step's result when it gets the same input again." },
+  { key: "pauseBefore", label: "Breakpoint — pause before", type: "toggle", advanced: true, help: "Debugging breakpoint: the run stops before this step (interruptBefore). Needs memory so it can resume." },
+  { key: "pauseAfter", label: "Breakpoint — pause after", type: "toggle", advanced: true, help: "Debugging breakpoint: the run stops after this step (interruptAfter). Needs memory so it can resume." },
 ];
 for (const c of COMPONENTS) {
   if (!c.flowIn || c.category === "logic" || c.type === "logic.guardrail") continue;

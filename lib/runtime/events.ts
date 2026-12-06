@@ -18,6 +18,8 @@ export interface ResumeState {
   decision: "approved" | "rejected";
   /** The person's typed answer, for Ask a Person steps */
   answer?: string;
+  /** A static breakpoint: rerun the node (before) or keep going (after). */
+  breakpoint?: "before" | "after";
   messages: RunMessage[];
   iterations: Record<string, number>;
   /** Workflow variables at the moment of pausing */
@@ -81,7 +83,7 @@ export type RunEvent =
   /** Data a tool or node sent with config.writer (stream mode "custom"). */
   | { type: "custom"; nodeId: string; data: unknown; source?: string }
   | { type: "log"; level: "info" | "warn" | "error"; message: string; nodeId?: string }
-  | { type: "interrupt"; nodeId: string; question: string; content: string; kind?: "approval" | "question"; resume: Omit<ResumeState, "decision"> }
+  | { type: "interrupt"; nodeId: string; question: string; content: string; kind?: "approval" | "question" | "breakpoint"; resume: Omit<ResumeState, "decision"> }
   | { type: "missing_credentials"; missing: { name: string; reason: string }[] }
   | { type: "done"; output: string; messages: RunMessage[]; durationMs: number; vars?: Record<string, unknown>; memory?: MemoryItem[] }
   | { type: "fatal"; message: string };

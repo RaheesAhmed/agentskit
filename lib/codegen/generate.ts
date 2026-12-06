@@ -1430,7 +1430,21 @@ const ${base}Fanout = (state${T(": typeof State.State")}) => {
     warnings.push("SQLite cache is available in Python exports only; the TypeScript export uses in-memory caching.");
   }
   const nodeDefaultsExpr = nodeDefaults.length ? `  .setNodeDefaults({ ${nodeDefaults.join(", ")} })\n` : "";
-  const compileOpts = [checkpointer && `checkpointer: ${checkpointer}`, store && `store: ${store}`, usesNodeCache && "cache: new InMemoryCache()"].filter(Boolean);
+  const breakBefore = flow.filter((n) => cfg<boolean>(n, "pauseBefore", false)).map((n) => gName(n));
+  const breakAfter = flow.filter((n) => cfg<boolean>(n, "pauseAfter", false)).map((n) => gName(n));
+  const hasBreakpoints = breakBefore.length + breakAfter.length > 0;
+  if (hasBreakpoints && singleAgent) {
+    warnings.push("Breakpoints pause a multi-step graph between nodes; this workflow is one agent, so they were skipped.");
+  } else if (hasBreakpoints && !checkpointer) {
+    warnings.push("Breakpoints need Conversation or Persistent memory so a paused run can resume; they were skipped.");
+  }
+  const compileOpts = [
+    checkpointer && `checkpointer: ${checkpointer}`,
+    store && `store: ${store}`,
+    usesNodeCache && "cache: new InMemoryCache()",
+    hasBreakpoints && !singleAgent && checkpointer && breakBefore.length > 0 && `interruptBefore: [${breakBefore.map((x) => str(x)).join(", ")}]`,
+    hasBreakpoints && !singleAgent && checkpointer && breakAfter.length > 0 && `interruptAfter: [${breakAfter.map((x) => str(x)).join(", ")}]`,
+  ].filter(Boolean);
   if (!singleAgent) graphHelpers.forEach((h) => {
     helpersUsed.add(h);
     gImports.add("./lib/helpers.js", h);
@@ -1475,7 +1489,7 @@ ${nodeDefaultsExpr}  .compile(${compileOpts.length ? `{ ${compileOpts.join(", ")
   const recursionLimit = Math.max(1, Number(inputNode?.data.config.recursionLimit) || 50);
   const durability = ["exit", "async", "sync"].includes(String(inputNode?.data.config.durability)) ? String(inputNode?.data.config.durability) : "async";
   const outFormat = g.outputs()[0] ? cfg(g.outputs()[0], "format", "text") : "text";
-  const hasApproval = flow.some((n) => n.type === "logic.approval" || n.type === "graph.askHuman") || nodes.some((n) => n.type === "middleware.humanInTheLoop");
+  const hasApproval = (hasBreakpoints && !singleAgent && !!checkpointer) || flow.some((n) => n.type === "logic.approval" || n.type === "graph.askHuman") || nodes.some((n) => n.type === "middleware.humanInTheLoop");
   const hasDb = nodes.some((n) => n.type === "tool.database");
   const pendingExpr = ts ? `(result as { __interrupt__?: { value: Pending }[] }).__interrupt__` : `result.__interrupt__`;
   const indexFile = `import "dotenv/config";
@@ -1494,7 +1508,11 @@ ${
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   for (let pending = ${pendingExpr}; pending?.length; pending = ${pendingExpr}) {
     const value = pending[0].value;
-    if (value.actionRequests) {
+    if (!value) {
+      // A debugging breakpoint (interruptBefore / interruptAfter): continue.
+      console.log("Breakpoint reached - continuing.");
+      result = await graph.invoke(new Command({ resume: null }), config);
+    } else if (value.actionRequests) {
       // An agent wants to run tools that need approval (humanInTheLoopMiddleware).
       const decisions = [];
       for (const action of value.actionRequests) {

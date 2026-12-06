@@ -347,12 +347,7 @@ CONFIG = {
     "durability": ${py(o.durability)},
 }
 
-${o.hasApproval ? `def pending_of(result: dict):
-    items = result.get("__interrupt__") or []
-    return getattr(items[0], "value", items[0]) if items else None
-
-
-async def ask(text: str) -> str:
+${o.hasApproval ? `async def ask(text: str) -> str:
     return await asyncio.to_thread(input, text)
 
 ` : ""}
@@ -360,9 +355,15 @@ async def main() -> None:
     result = await graph.ainvoke({"messages": [{"role": "user", "content": INPUT}]}, CONFIG)
 ${o.hasApproval ? `    # Human approval: answer each pause in the terminal.
     while True:
-        value = pending_of(result)
-        if value is None:
+        items = result.get("__interrupt__") or []
+        if not items:
             break
+        value = getattr(items[0], "value", items[0])
+        if value is None:
+            # A debugging breakpoint (interrupt_before / interrupt_after): continue.
+            print("Breakpoint reached - continuing.")
+            result = await graph.ainvoke(Command(resume=None), CONFIG)
+            continue
         if isinstance(value, dict) and value.get("actionRequests"):
             # An agent wants to run tools that need approval (HumanInTheLoopMiddleware).
             decisions = []

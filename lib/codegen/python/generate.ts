@@ -77,7 +77,8 @@ export function generatePythonProject(input: Project, opts: GenerateOptions = {}
     ctx.warnings.push("Graph defaults apply to multi-step workflows. This workflow is one agent, so the Input defaults are not used.");
   }
   const outputNode = g.outputs()[0];
-  const hasApproval = flow.some((n) => n.type === "logic.approval" || n.type === "graph.askHuman") || nodes.some((n) => n.type === "middleware.humanInTheLoop");
+  const hasBreakpointNodes = !singleAgent && !!memory.checkpointer && flow.some((n) => cfg(n, "pauseBefore", false) || cfg(n, "pauseAfter", false));
+  const hasApproval = hasBreakpointNodes || flow.some((n) => n.type === "logic.approval" || n.type === "graph.askHuman") || nodes.some((n) => n.type === "middleware.humanInTheLoop");
   const voice = voiceConfig(project.workflow);
   const serverFiles = buildServer(ctx, {
     checkpointer: memory.checkpointer,

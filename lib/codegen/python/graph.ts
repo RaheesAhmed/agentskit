@@ -442,10 +442,20 @@ export function buildGraph(ctx: PyCtx, opts: GraphOptions): GraphResult {
       imports.from("langgraph.cache.memory", "InMemoryCache");
     }
   }
+  const breakBefore = flow.filter((n) => cfg<boolean>(n, "pauseBefore", false)).map((n) => ctx.gName(n));
+  const breakAfter = flow.filter((n) => cfg<boolean>(n, "pauseAfter", false)).map((n) => ctx.gName(n));
+  const hasBreakpoints = breakBefore.length + breakAfter.length > 0;
+  if (hasBreakpoints && opts.singleAgent) {
+    ctx.warnings.push("Breakpoints pause a multi-step graph between nodes; this workflow is one agent, so they were skipped.");
+  } else if (hasBreakpoints && !opts.checkpointer) {
+    ctx.warnings.push("Breakpoints need Conversation or Persistent memory so a paused run can resume; they were skipped.");
+  }
   const compile = [
     opts.checkpointer ? "checkpointer=memory.checkpointer" : "",
     opts.store ? "store=memory.store" : "",
     usesNodeCache ? (inputNode && cfg(inputNode, "cacheBackend", "memory") === "sqlite" ? `cache=SqliteCache(path=".langgraph-cache.sqlite")` : "cache=InMemoryCache()") : "",
+    hasBreakpoints && !opts.singleAgent && opts.checkpointer && breakBefore.length > 0 ? `interrupt_before=${pylit(breakBefore)}` : "",
+    hasBreakpoints && !opts.singleAgent && opts.checkpointer && breakAfter.length > 0 ? `interrupt_after=${pylit(breakAfter)}` : "",
   ].filter(Boolean);
   if (compile.some((c) => c.includes("memory."))) ctx.needs.memory = true;
   if (usesModels) ctx.needs.models = true;

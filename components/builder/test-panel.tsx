@@ -493,7 +493,13 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
                   <Pause className="size-4 text-warn" /> {pendingInterrupt.question}
                 </div>
                 {pendingInterrupt.content && <div className="mt-2 max-h-48 overflow-y-auto rounded-lg bg-panel p-2.5 text-[12.5px] whitespace-pre-wrap text-muted">{pendingInterrupt.content}</div>}
-                {pendingInterrupt.kind === "question" ? (
+                {pendingInterrupt.kind === "breakpoint" ? (
+                  <div className="mt-3 flex gap-2">
+                    <Button size="sm" variant="primary" onClick={() => run({ ...pendingInterrupt.resume, decision: "approved" })}>
+                      <Play /> Continue
+                    </Button>
+                  </div>
+                ) : pendingInterrupt.kind === "question" ? (
                   <form
                     className="mt-3 flex gap-2"
                     onSubmit={(e) => {
