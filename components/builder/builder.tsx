@@ -35,6 +35,7 @@ import { Inspector } from "./inspector";
 import { BottomPanel } from "./test-panel";
 import { ResizableBottom } from "./resizable-panel";
 import { ComponentPicker } from "./component-picker";
+import { TraceScrubber } from "./trace-scrubber";
 import { ExportDialog } from "./export-dialog";
 import { OutputViewer } from "./output-viewer";
 import { Button, buttonClass } from "../ui/button";
@@ -481,6 +482,7 @@ function BuilderInner({ project }: { project: Project }) {
               )}
             </ReactFlow>
             <CanvasControls zoom={zoom} onArrange={arrange} onAdd={(x, y) => openPickerAt(x, y)} />
+            <TraceScrubber />
             {nodes.filter((n) => n.selected && n.data.kind !== "logic.input" && n.data.kind !== "logic.output").length >= 2 && (
               <div className="absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded-xl border border-line bg-panel/95 p-1 shadow-pop backdrop-blur">
                 <Button variant="outline" size="sm" onClick={groupSelection} title="Group selection as subgraph (⌘G)">
