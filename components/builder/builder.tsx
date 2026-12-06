@@ -135,13 +135,14 @@ function BuilderInner({ project }: { project: Project }) {
   }, [project, load, rf]);
 
   const stateVars = useBuilder((s) => s.stateVars);
-  const workflow = useMemo(() => toWorkflow(nodes, edges, stateVars), [nodes, edges, stateVars]);
+  const contextVars = useBuilder((s) => s.contextVars);
+  const workflow = useMemo(() => toWorkflow(nodes, edges, stateVars, contextVars), [nodes, edges, stateVars, contextVars]);
   const validation = useMemo(() => validateWorkflow(workflow), [workflow]);
 
   // Autosave
   const save = useCallback(() => {
     const s = useBuilder.getState();
-    saveProject(project.id, { name: s.projectName || "Untitled agent", description, workflow: toWorkflow(s.nodes, s.edges, s.stateVars) });
+    saveProject(project.id, { name: s.projectName || "Untitled agent", description, workflow: toWorkflow(s.nodes, s.edges, s.stateVars, s.contextVars) });
     setSaved("saved");
   }, [project.id, description]);
 
@@ -221,7 +222,7 @@ function BuilderInner({ project }: { project: Project }) {
   const openExport = useCallback(() => {
     save();
     const s = useBuilder.getState();
-    setExporting({ ...project, name: s.projectName, description, workflow: toWorkflow(s.nodes, s.edges, s.stateVars) });
+    setExporting({ ...project, name: s.projectName, description, workflow: toWorkflow(s.nodes, s.edges, s.stateVars, s.contextVars) });
   }, [project, description, save]);
 
   const runValidate = useCallback(() => {
@@ -311,7 +312,7 @@ function BuilderInner({ project }: { project: Project }) {
 
   const downloadJson = () => {
     const s = useBuilder.getState();
-    const data = { ...project, name: s.projectName, description, workflow: toWorkflow(s.nodes, s.edges, s.stateVars) };
+    const data = { ...project, name: s.projectName, description, workflow: toWorkflow(s.nodes, s.edges, s.stateVars, s.contextVars) };
     downloadBlob(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }), `${toIdent(s.projectName, "agent")}.agentskit.json`);
   };
 

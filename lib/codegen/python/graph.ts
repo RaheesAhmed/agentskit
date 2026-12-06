@@ -3,7 +3,7 @@
 import { cfg } from "../../workflow/graph";
 import { flowOutputs, getComponent, isAgentType } from "../../workflow/registry";
 import { prebuiltTool } from "../../workflow/catalog";
-import { reducerOf, workflowVariables } from "../../workflow/state";
+import { reducerOf, workflowContext, workflowVariables } from "../../workflow/state";
 import type { KeyValue, ParamDef, Project, RouteDef, RuleDef, StateVar, WorkflowNode } from "../../workflow/types";
 import type { GeneratedFile } from "../generate";
 import {
@@ -49,12 +49,17 @@ export function buildGraph(ctx: PyCtx, opts: GraphOptions): GraphResult {
   const mapNodes: { id: string; outVar: string; listExpr: string }[] = [];
   const variables = workflowVariables(ctx.project.workflow);
   const varNames = new Set(variables.map((x) => x.name));
+  // Run context (context_schema): per-run values steps read as {{placeholders}}.
+  const ctxFields = opts.singleAgent ? [] : workflowContext(ctx.project.workflow);
+  const useCtx = ctxFields.length > 0;
+  if (useCtx) imports.from("langgraph.runtime", "Runtime");
+  const SIGP = useCtx ? "state: State, runtime: Runtime[Context]" : "state: State";
   const guardSlots = new Set(guardNodes.flatMap((n) => ctx.g.slot(n.id, "guardrails").map((x) => x.id)));
 
   const fnName = (n: WorkflowNode) => `${ctx.gName(n)}_node`;
   const renderExpr = (template: string) => {
     helpers.add("render");
-    return `render(${py(template)}, state)`;
+    return `render(${py(template)}, state${useCtx ? ", runtime" : ""})`;
   };
   const modelExpr = (n: WorkflowNode) => {
     const model = modelOf(ctx, n);
@@ -164,7 +169,7 @@ export function buildGraph(ctx: PyCtx, opts: GraphOptions): GraphResult {
         const outVar = pyName(String(cfg(n, "outputVar", "")), "");
         if (!outVar) imports.from("langchain_core.messages", "HumanMessage");
         nodeFns.push(
-          `# ${n.data.label}: pauses and asks a person; continue with Command(resume="their answer")\nasync def ${fn}(state: State) -> dict:\n    answer = interrupt({"kind": "question", "question": ${renderExpr(cfg(n, "question", "What should I do next?"))}, "content": ${n.data.config.showContext === false ? '""' : 'last_text(state.get("messages", []))'}})\n    return {${outVar ? `${py(outVar)}: str(answer)` : '"messages": [HumanMessage(str(answer))]'}}`,
+          `# ${n.data.label}: pauses and asks a person; continue with Command(resume="their answer")\nasync def ${fn}(${SIGP}) -> dict:\n    answer = interrupt({"kind": "question", "question": ${renderExpr(cfg(n, "question", "What should I do next?"))}, "content": ${n.data.config.showContext === false ? '""' : 'last_text(state.get("messages", []))'}})\n    return {${outVar ? `${py(outVar)}: str(answer)` : '"messages": [HumanMessage(str(answer))]'}}`,
         );
         break;
       }
@@ -243,7 +248,7 @@ export function buildGraph(ctx: PyCtx, opts: GraphOptions): GraphResult {
           const fields = (cfg<ParamDef[]>(n, "extract", []) ?? []).filter((f) => f.name);
           const schema = `${id}_fields`;
           nodeFns.push(
-            `# ${n.data.label}: asks the model for structured fields and stores each as a variable\n${pydanticClass(schema, fields)}\n\n\nasync def ${fn}(state: State) -> dict:\n    result = await ${model}.with_structured_output(${schema}).ainvoke(\n    ${call}\n    )\n    return result.model_dump()`,
+            `# ${n.data.label}: asks the model for structured fields and stores each as a variable\n${pydanticClass(schema, fields)}\n\n\nasync def ${fn}(${SIGP}) -> dict:\n    result = await ${model}.with_structured_output(${schema}).ainvoke(\n    ${call}\n    )\n    return result.model_dump()`,
           );
         } else {
           const outVar = pyName(String(cfg(n, "outputVar", "")), "");
@@ -253,7 +258,7 @@ export function buildGraph(ctx: PyCtx, opts: GraphOptions): GraphResult {
           if (route) ret.push('"route": "tools" if response.tool_calls else "done"');
           if (output === "variable" || route) helpers.add("last_text");
           nodeFns.push(
-            `${prefix}# ${n.data.label}\nasync def ${fn}(state: State) -> dict:\n    response = await ${refs.length ? `${id}_model` : model}.ainvoke(\n    ${call}\n    )\n    return {${ret.join(", ")}}`,
+            `${prefix}# ${n.data.label}\nasync def ${fn}(${SIGP}) -> dict:\n    response = await ${refs.length ? `${id}_model` : model}.ainvoke(\n    ${call}\n    )\n    return {${ret.join(", ")}}`,
           );
         }
         break;
@@ -294,7 +299,7 @@ export function buildGraph(ctx: PyCtx, opts: GraphOptions): GraphResult {
           ctx.needs.tools = true;
           const ref = `tools.${toolVar(ctx, t)}${isListTool(t) ? "[0]" : ""}`;
           nodeFns.push(
-            `# ${n.data.label}: calls ${t.data.label} directly\nasync def ${fn}(state: State) -> dict:\n    result = await ${ref}.ainvoke({\n${args.map((a) => `        ${py(a.key)}: parse_value(render(${py(a.value)}, state)),`).join("\n")}\n    })\n    text = result if isinstance(result, str) else json.dumps(result, default=str)\n    return {${outVar ? `${py(outVar)}: text` : '"messages": [AIMessage(text)]'}}`,
+            `# ${n.data.label}: calls ${t.data.label} directly\nasync def ${fn}(${SIGP}) -> dict:\n    result = await ${ref}.ainvoke({\n${args.map((a) => `        ${py(a.key)}: parse_value(render(${py(a.value)}, state)),`).join("\n")}\n    })\n    text = result if isinstance(result, str) else json.dumps(result, default=str)\n    return {${outVar ? `${py(outVar)}: text` : '"messages": [AIMessage(text)]'}}`,
           );
         }
         break;
@@ -302,7 +307,7 @@ export function buildGraph(ctx: PyCtx, opts: GraphOptions): GraphResult {
       case "graph.set": {
         const rows = (cfg<KeyValue[]>(n, "assignments", []) ?? []).filter((a) => pyName(a.key, ""));
         nodeFns.push(
-          `# ${n.data.label}\nasync def ${fn}(state: State) -> dict:\n    return {\n${rows.map((a) => `        ${py(pyName(a.key))}: ${coerce(renderExpr(a.value), typeOfVar(pyName(a.key)))},`).join("\n")}\n    }`,
+          `# ${n.data.label}\nasync def ${fn}(${SIGP}) -> dict:\n    return {\n${rows.map((a) => `        ${py(pyName(a.key))}: ${coerce(renderExpr(a.value), typeOfVar(pyName(a.key)))},`).join("\n")}\n    }`,
         );
         break;
       }
@@ -487,7 +492,7 @@ export function buildGraph(ctx: PyCtx, opts: GraphOptions): GraphResult {
     ...mapNodes.map((m) => `    ${m.id}_results: Annotated[list[dict], _collect]`),
     ...variables.map((v) => `${v.description ? `    # ${v.description}\n` : ""}    ${pyName(v.name)}: ${stateVarType(v)}`),
   ];
-  const body = `def _merge_dicts(prev, new):\n    return {**(prev or {}), **(new if isinstance(new, dict) else {})}\n\n\ndef _collect(prev, new):\n    if new is None:\n        return list(prev or [])\n    return [*(prev or []), *(new if isinstance(new, list) else [new])]\n\n\ndef _add(prev, new):\n    try:\n        return (prev or 0) + float(new or 0)\n    except (TypeError, ValueError):\n        return prev or 0\n\n\nclass State(TypedDict, total=False):\n${stateLines.join("\n")}\n\n\n${nodeFns.join("\n\n")}\n\n\nbuilder = StateGraph(State)\n${builder.join("\n")}\n\n\n${defaultsLine}graph = builder.compile(${compile.length ? compile.join(", ") : ""})\n`;
+  const body = `def _merge_dicts(prev, new):\n    return {**(prev or {}), **(new if isinstance(new, dict) else {})}\n\n\ndef _collect(prev, new):\n    if new is None:\n        return list(prev or [])\n    return [*(prev or []), *(new if isinstance(new, list) else [new])]\n\n\ndef _add(prev, new):\n    try:\n        return (prev or 0) + float(new or 0)\n    except (TypeError, ValueError):\n        return prev or 0\n\n\nclass State(TypedDict, total=False):\n${stateLines.join("\n")}${useCtx ? `\n\n\nclass Context(TypedDict, total=False):\n${ctxFields.map((c) => `    ${c.name}: ${c.type === "number" ? "float" : c.type === "boolean" ? "bool" : "str"}`).join("\n")}` : ""}\n\n\n${nodeFns.join("\n\n")}\n\n\nbuilder = StateGraph(State${useCtx ? ", context_schema=Context" : ""})\n${builder.join("\n")}\n\n\n${defaultsLine}graph = builder.compile(${compile.length ? compile.join(", ") : ""})\n`;
 
   if (opts.singleAgent) {
     const a = opts.singleAgent;

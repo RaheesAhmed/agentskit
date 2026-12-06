@@ -6,7 +6,7 @@ import { WorkflowGraph, cfg } from "../workflow/graph";
 import { getComponent, flowOutputs, isAgentType } from "../workflow/registry";
 import { PACKAGE_VERSIONS, envsIn, packageOf, prebuiltTool, printExpr, providerInfo, providerKeyEnv, refsIn, type Ref } from "../workflow/catalog";
 import { migrateWorkflow } from "../workflow/migrate";
-import { reducerOf, workflowVariables } from "../workflow/state";
+import { reducerOf, workflowContext, workflowVariables } from "../workflow/state";
 import { voiceConfig } from "../workflow/voice";
 import type { KeyValue, ParamDef, Project, RouteDef, RuleDef, StateVar, UploadRef, WorkflowNode } from "../workflow/types";
 import { toCamel, toIdent } from "../utils";
@@ -1069,6 +1069,11 @@ export const ${name} = [
   const N = (fn: string) => `const ${fn}${T(": GraphNode<typeof State>")} =`;
   const variables = workflowVariables(project.workflow);
   const varNames = new Set(variables.map((x) => x.name));
+  // Run context (LangGraph contextSchema): per-run values steps read as {{placeholders}}.
+  const ctxFields = workflowContext(project.workflow);
+  if (singleAgent && ctxFields.length) warnings.push("Run context only applies to multi-step graphs; this workflow is one agent, so it was skipped.");
+  const ctxVars = singleAgent ? [] : ctxFields;
+  const ctxCast = 'config as { context?: Record<string, unknown> } | undefined';
   /** Expression for the value a condition checks. */
   const subjectExpr = (n: WorkflowNode) => {
     const name = toIdent(cfg<string>(n, "subject", ""), "");
@@ -1081,8 +1086,10 @@ export const ${name} = [
   };
   const renderExpr = (template: string) => {
     graphHelpers.add("render");
-    return `render(${tpl(template)}, state)`;
+    return ctxVars.length ? `render(${tpl(template)}, state, (${ctxCast})?.context)` : `render(${tpl(template)}, state)`;
   };
+  /** Node signature: only templates that can read runtime context take config. */
+  const SIG = ctxVars.length ? "async (state, config)" : "async (state)";
   const needsGraph = { tools: false, mcp: false, aiMessage: false, toolNode: false };
   const graphToolRefs = (n: WorkflowNode, opts: { executable: boolean }) =>
     toolRefs(n).filter((r) => {
@@ -1175,7 +1182,7 @@ ${N(fn)} async (state) => {
         const outVar = toIdent(cfg<string>(n, "outputVar", ""), "");
         if (!outVar) gImports.add("@langchain/core/messages", "HumanMessage");
         nodeFns.push(
-          `// ${n.data.label}: pauses and asks a person; continue with new Command({ resume: "their answer" })\n${N(fn)} async (state) => {\n  const answer = interrupt({ kind: "question", question: ${renderExpr(cfg(n, "question", "What should I do next?"))}, content: ${n.data.config.showContext === false ? '""' : "lastText(state.messages)"} });\n  return { ${outVar ? `${outVar}: String(answer)` : "messages: [new HumanMessage(String(answer))]"} };\n};`,
+          `// ${n.data.label}: pauses and asks a person; continue with new Command({ resume: "their answer" })\n${N(fn)} ${SIG} => {\n  const answer = interrupt({ kind: "question", question: ${renderExpr(cfg(n, "question", "What should I do next?"))}, content: ${n.data.config.showContext === false ? '""' : "lastText(state.messages)"} });\n  return { ${outVar ? `${outVar}: String(answer)` : "messages: [new HumanMessage(String(answer))]"} };\n};`,
         );
         break;
       }
@@ -1275,7 +1282,7 @@ const ${base}Fanout = (state${T(": typeof State.State")}) => {
         if (output === "extract") {
           const fields = (cfg<ParamDef[]>(n, "extract", []) ?? []).filter((f) => f.name);
           nodeFns.push(
-            `// ${n.data.label}: asks the model for structured fields and stores each as a variable\nconst ${base}Schema = ${zodFor(fields)};\n${N(fn)} async (state) => {\n  const result = await ${model}.withStructuredOutput(${base}Schema).invoke(${call});\n  return result;\n};`,
+            `// ${n.data.label}: asks the model for structured fields and stores each as a variable\nconst ${base}Schema = ${zodFor(fields)};\n${N(fn)} ${SIG} => {\n  const result = await ${model}.withStructuredOutput(${base}Schema).invoke(${call});\n  return result;\n};`,
           );
         } else {
           const bound = toolList.length ? `${base}Model` : model;
@@ -1285,7 +1292,7 @@ const ${base}Fanout = (state${T(": typeof State.State")}) => {
           if (output === "variable" && outVar) ret.push(`${outVar}: response.text`);
           if (route) ret.push(`route: response.tool_calls?.length ? "tools" : "done"`);
           nodeFns.push(
-            `${toolList.length ? `// ${n.data.label}: the model can call these tools\nconst ${bound} = ${model}.bindTools([${toolList.join(", ")}]);\n` : ""}// ${n.data.label}\n${N(fn)} async (state) => {\n  const response = await ${bound}.invoke(${call});\n  return { ${ret.join(", ")} };\n};`,
+            `${toolList.length ? `// ${n.data.label}: the model can call these tools\nconst ${bound} = ${model}.bindTools([${toolList.join(", ")}]);\n` : ""}// ${n.data.label}\n${N(fn)} ${SIG} => {\n  const response = await ${bound}.invoke(${call});\n  return { ${ret.join(", ")} };\n};`,
           );
         }
         break;
@@ -1305,14 +1312,14 @@ const ${base}Fanout = (state${T(": typeof State.State")}) => {
         const ref = t ? (isArrayTool(t) ? `tools.${v(t, "_tool")}[0]` : `tools.${v(t, "_tool")}`) : "undefined as never /* connect a tool */";
         if (!outVar) needsGraph.aiMessage = true;
         nodeFns.push(
-          `// ${n.data.label}: calls ${t ? t.data.label : "a tool"} directly\n${N(fn)} async (state) => {\n  const result = await ${ref}.invoke({\n${args.map((a) => `    ${toIdent(a.key)}: parseValue(${renderExpr(a.value)}),`).join("\n")}\n  }${T(" as never")});\n  const text = typeof result === "string" ? result : JSON.stringify(result);\n  return { ${outVar ? `${outVar}: text` : "messages: [new AIMessage(text)]"} };\n};`,
+          `// ${n.data.label}: calls ${t ? t.data.label : "a tool"} directly\n${N(fn)} ${SIG} => {\n  const result = await ${ref}.invoke({\n${args.map((a) => `    ${toIdent(a.key)}: parseValue(${renderExpr(a.value)}),`).join("\n")}\n  }${T(" as never")});\n  const text = typeof result === "string" ? result : JSON.stringify(result);\n  return { ${outVar ? `${outVar}: text` : "messages: [new AIMessage(text)]"} };\n};`,
         );
         break;
       }
       case "graph.set": {
         const rows = (cfg<KeyValue[]>(n, "assignments", []) ?? []).filter((a) => toIdent(a.key, ""));
         nodeFns.push(
-          `// ${n.data.label}\n${N(fn)} async (state) => ({\n${rows.map((a) => `  ${toIdent(a.key)}: ${coerceExpr(renderExpr(a.value), typeOfVar(toIdent(a.key)))},`).join("\n")}\n});`,
+          `// ${n.data.label}\n${N(fn)} ${SIG} => ({\n${rows.map((a) => `  ${toIdent(a.key)}: ${coerceExpr(renderExpr(a.value), typeOfVar(toIdent(a.key)))},`).join("\n")}\n});`,
         );
         break;
       }
@@ -1477,11 +1484,11 @@ const State = new StateSchema({
   iterations: new ReducedValue(z.record(z.string(), z.number()).default(() => ({})), {
     reducer: (prev, next) => ({ ...prev, ...next }),
   }),${mapNodes.map((m) => `\n  // Results collected by ${m.id} (null clears them before a new fan-out)\n  ${m.base}Results: new ReducedValue(z.array(z.object({ index: z.number(), text: z.string() })).default(() => []), {\n    inputSchema: z.array(z.object({ index: z.number(), text: z.string() })).nullable(),\n    reducer: (prev, next) => (next === null ? [] : [...prev, ...next]),\n  }),`).join("")}${variables.length ? `\n  // Your workflow variables\n${variables.map((x) => `${x.description ? `  // ${x.description}\n` : ""}  ${x.name}: ${zodForVar(x)},`).join("\n")}` : ""}
-});
+});${ctxVars.length ? `\n\n// Values supplied per run (LangGraph runtime context), read as {{name}} in prompts.\nconst Context = z.object({\n${ctxVars.map((c) => `  ${c.name}: ${c.type === "number" ? 'z.number().default(0)' : c.type === "boolean" ? 'z.boolean().default(false)' : 'z.string().default("")'},${c.description ? ` // ${c.description}` : ""}`).join("\n")}\n});\n` : ""}
 
 ${nodeFns.join("\n\n")}
 
-export const graph = new StateGraph(State)
+export const graph = new StateGraph(State${ctxVars.length ? ", Context" : ""})
 ${builder.join("\n")}
 ${nodeDefaultsExpr}  .compile(${compileOpts.length ? `{ ${compileOpts.join(", ")} }` : ""});
 `;
@@ -1499,7 +1506,7 @@ import { randomUUID } from "node:crypto";
 ${hasApproval ? `import readline from "node:readline/promises";\nimport { Command } from "@langchain/langgraph";\n` : ""}import { graph } from "./graph.js";
 ${checkpointer ? `import { DEFAULT_THREAD_ID } from "./memory.js";\n` : ""}${mcpServers.length ? `import { mcp } from "./mcp.js";\n` : ""}
 ${hasApproval && ts ? `type Pending = {\n  kind?: string;\n  question?: string;\n  content?: string;\n  actionRequests?: { name: string; args: unknown }[];\n};\n\n` : ""}const input = process.argv.slice(2).join(" ") || ${str(sample)};
-const config = { configurable: { thread_id: ${checkpointer ? "process.env.THREAD_ID ?? DEFAULT_THREAD_ID" : "randomUUID()"} }, recursionLimit: ${recursionLimit}, durability: ${str(durability)}${T(" as const")} };
+const config = { configurable: { thread_id: ${checkpointer ? "process.env.THREAD_ID ?? DEFAULT_THREAD_ID" : "randomUUID()"} }, recursionLimit: ${recursionLimit}, durability: ${str(durability)}${T(" as const")}${ctxVars.length ? `, context: JSON.parse(process.env.RUN_CONTEXT ?? "{}")` : ""} };
 
 async function main() {
   let result = await graph.invoke({ messages: [{ role: "user", content: input }] }, config);
@@ -1752,12 +1759,12 @@ const ChatRequest = z
       .optional(),
     thread_id: z.string().min(1).max(200).optional(),
     // Scopes long-term memory to a user.
-    user_id: z.string().min(1).max(200).optional(),
+    user_id: z.string().min(1).max(200).optional(),${ctxVars.length ? `\n    // Values your prompts read as {{name}} (LangGraph runtime context).\n    context: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),` : ""}
   })
   .refine((b) => b.message || b.messages?.length, { message: "Send a message (or a messages array)." });
 ${canResume ? `const ResumeRequest = z.object({ thread_id: z.string().min(1).max(200), resume: z.unknown() });\n` : ""}
 const inputFor = (body${T(": z.infer<typeof ChatRequest>")}) => ({ messages: body.messages ?? [{ role: "user", content: body.message }] });
-const configFor = (threadId${T(": string")}, userId${T("?: string")}) => ({ configurable: { thread_id: threadId, user_id: userId ?? "default" }, recursionLimit: RECURSION_LIMIT, durability: DURABILITY });
+const configFor = (threadId${T(": string")}, userId${T("?: string")}, context${T("?: Record<string, unknown>")}) => ({ configurable: { thread_id: threadId, user_id: userId ?? "default" }, recursionLimit: RECURSION_LIMIT, durability: DURABILITY, ...(context ? { context } : {}) });
 const typeOf = (m${T(": Msg")}) => (typeof m._getType === "function" ? m._getType() : m.type) ?? "";
 const textOf = (m${T("?: Msg")}) => (!m ? "" : typeof m.text === "string" ? m.text : typeof m.content === "string" ? m.content : "");
 
@@ -1785,7 +1792,7 @@ app.post("/v1/invoke", async (c) => {
   const parsed = ChatRequest.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid request." }, 400);
   const threadId = parsed.data.thread_id ?? randomUUID();
-  const result = await agent.invoke(inputFor(parsed.data), { ...configFor(threadId, parsed.data.user_id), signal: c.req.raw.signal });
+  const result = await agent.invoke(inputFor(parsed.data), { ...configFor(threadId, parsed.data.user_id${ctxVars.length ? ", parsed.data.context" : ""}), signal: c.req.raw.signal });
   return c.json(summarize(result, threadId));
 });
 
@@ -1803,7 +1810,7 @@ app.post("/v1/stream", async (c) => {
       // (Uses .stream() rather than streamEvents v3 so stored messages keep the
       // standard format strict providers such as Groq require.)
       const stream = await agent.stream(inputFor(body), {
-        ...configFor(threadId, body.user_id),
+        ...configFor(threadId, body.user_id${ctxVars.length ? ", body.context" : ""}),
         streamMode: ["messages", "updates", "tools", "custom"],
         subgraphs: true,
         signal: c.req.raw.signal,
@@ -1867,7 +1874,7 @@ app.post("/v1/events", async (c) => {
   c.header("X-Thread-Id", threadId);
   return streamSSE(c, async (sse) => {
     const stream = await agent.stream(inputFor(body), {
-      ...configFor(threadId, body.user_id),
+      ...configFor(threadId, body.user_id${ctxVars.length ? ", body.context" : ""}),
       streamMode: ["values", "updates", "messages", "tools", "tasks", "checkpoints", "custom"],
       subgraphs: true,
       signal: c.req.raw.signal,
@@ -1980,13 +1987,14 @@ export function lastText(messages${T(": BaseMessage[]")}) {
 export function asText(value${T(": unknown")}) {
   return value === undefined || value === null ? "" : typeof value === "string" ? value : JSON.stringify(value);
 }`,
-    render: `${ts ? 'import type { BaseMessage } from "@langchain/core/messages";\n' : ""}/** Fills {{input}}, {{last_message}} and {{variable}} placeholders from the state. */
-export function render(template${T(": string")}, state${T(": { messages: BaseMessage[] }")}) {
+    render: `${ts ? 'import type { BaseMessage } from "@langchain/core/messages";\n' : ""}/** Fills {{input}}, {{last_message}}, {{variable}} and {{context_key}} placeholders from the state and run context. */
+export function render(template${T(": string")}, state${T(": { messages: BaseMessage[] }")}, context${T("?: Record<string, unknown>")}) {
   const values = state${T(" as unknown as Record<string, unknown>")};
+  const ctx$ = context ?? {};
   return template.replace(/\\{\\{\\s*([\\w.]+)\\s*\\}\\}/g, (_, key${T(": string")}) => {
     if (key === "input") return [...state.messages].reverse().find((m) => m.type === "human")?.text ?? "";
     if (key === "last_message") return state.messages.at(-1)?.text ?? "";
-    const v = values[key];
+    const v = values[key] ?? ctx$[key];
     return v === undefined || v === null ? "" : typeof v === "string" ? v : JSON.stringify(v);
   });
 }`,
@@ -2205,7 +2213,7 @@ export async function loadDocuments({ files = [], urls = [] }${T(": { files?: st
     2,
   );
   const envVars = [...env.entries()].map(([name, description]) => ({ name, description }));
-  const envExample = `# Copy to .env and fill in. Never commit real keys.\n${envVars.map((e) => `# ${e.description}\n${e.name}=`).join("\n")}\n${checkpointer ? "\n# Optional: continue a specific conversation thread\n# THREAD_ID=default\n" : ""}${nodes.some((n) => n.type === "tool.composio") ? "\n# Optional: whose connected apps Composio uses (your signed-in user's ID)\n# COMPOSIO_USER_ID=default\n" : ""}\n# API server (npm run serve)\n# API_KEY=choose-a-long-random-secret\n# PORT=8000\n# CORS_ORIGIN=https://your-app.example.com\n\n# Optional: LangSmith tracing — every model call, tool call and token, per run\n# LANGSMITH_TRACING=true\n# LANGSMITH_API_KEY=\n# LANGSMITH_PROJECT=${toIdent(project.name, "agent").replace(/_/g, "-")}\n`;
+  const envExample = `# Copy to .env and fill in. Never commit real keys.\n${envVars.map((e) => `# ${e.description}\n${e.name}=`).join("\n")}\n${checkpointer ? "\n# Optional: continue a specific conversation thread\n# THREAD_ID=default\n" : ""}${ctxVars.length ? `\n# Per-run values your prompts read as {{name}} (JSON)\n# RUN_CONTEXT={"${ctxVars[0].name}":"..."}\n` : ""}${nodes.some((n) => n.type === "tool.composio") ? "\n# Optional: whose connected apps Composio uses (your signed-in user's ID)\n# COMPOSIO_USER_ID=default\n" : ""}\n# API server (npm run serve)\n# API_KEY=choose-a-long-random-secret\n# PORT=8000\n# CORS_ORIGIN=https://your-app.example.com\n\n# Optional: LangSmith tracing — every model call, tool call and token, per run\n# LANGSMITH_TRACING=true\n# LANGSMITH_API_KEY=\n# LANGSMITH_PROJECT=${toIdent(project.name, "agent").replace(/_/g, "-")}\n`;
   const langgraphJson = JSON.stringify({ node_version: "22", dependencies: ["."], graphs: { agent: `./src/graph.${ext}:graph` }, env: ".env" }, null, 2);
 
   // ── deployment extras: Vercel, graph diagram, tests, time travel

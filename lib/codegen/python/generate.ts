@@ -4,6 +4,7 @@ import { WorkflowGraph, cfg } from "../../workflow/graph";
 import { flowOutputs } from "../../workflow/registry";
 import { migrateWorkflow } from "../../workflow/migrate";
 import { voiceConfig } from "../../workflow/voice";
+import { workflowContext } from "../../workflow/state";
 import type { Project, WorkflowNode } from "../../workflow/types";
 import { toIdent } from "../../utils";
 import type { GeneratedFile, GeneratedProject, GenerateOptions } from "../generate";
@@ -79,6 +80,8 @@ export function generatePythonProject(input: Project, opts: GenerateOptions = {}
   const outputNode = g.outputs()[0];
   const hasBreakpointNodes = !singleAgent && !!memory.checkpointer && flow.some((n) => cfg(n, "pauseBefore", false) || cfg(n, "pauseAfter", false));
   const hasApproval = hasBreakpointNodes || flow.some((n) => n.type === "logic.approval" || n.type === "graph.askHuman") || nodes.some((n) => n.type === "middleware.humanInTheLoop");
+  const ctxFields = singleAgent ? [] : workflowContext(project.workflow);
+  if (singleAgent && workflowContext(project.workflow).length) warnings.push("Run context only applies to multi-step graphs; this workflow is one agent, so it was skipped.");
   const voice = voiceConfig(project.workflow);
   const serverFiles = buildServer(ctx, {
     checkpointer: memory.checkpointer,
@@ -192,7 +195,7 @@ CMD ["uv", "run", "uvicorn", "src.server:app", "--host", "0.0.0.0", "--port", "8
     { path: ".dockerignore", content: ".venv\n.env\n.git\n__pycache__\n.pytest_cache\ntests\n", language: "text" },
     {
       path: ".env.example",
-      content: `# Copy to .env and fill in your keys: cp .env.example .env\n${envVars.map((e) => `${e.name}=\n# ${e.description}`).join("\n\n")}${envVars.length ? "\n" : ""}`,
+      content: `# Copy to .env and fill in your keys: cp .env.example .env\n${envVars.map((e) => `${e.name}=\n# ${e.description}`).join("\n\n")}${envVars.length ? "\n" : ""}${ctxFields.length ? `\n# Per-run values your prompts read as {{name}} (JSON)\n# RUN_CONTEXT={"${ctxFields[0].name}":"..."}\n` : ""}`,
       language: "shell",
     },
     { path: ".gitignore", content: ".venv\n__pycache__/\n*.pyc\n.env\n.pytest_cache/\ncheckpoints.db\nruns/\n", language: "text" },

@@ -45,7 +45,7 @@ import { assertPublicUrl, buildModel, evalExpr, loadSources } from "./build";
 import type { KeyValue, ParamDef, RouteDef, RuleDef, StateReducer, WorkflowNode } from "../workflow/types";
 import { validateWorkflow } from "../workflow/validate";
 import { toIdent, uid } from "../utils";
-import { coerce, defaultFor, reducerOf, renderTemplate, workflowVariables } from "../workflow/state";
+import { coerce, defaultFor, reducerOf, renderTemplate, workflowContext, workflowVariables } from "../workflow/state";
 import type { AIMessageChunk } from "@langchain/core/messages";
 import { LangChainTracer } from "@langchain/core/tracers/tracer_langchain";
 import { Client as LangSmithClient } from "langsmith/client";
@@ -162,6 +162,12 @@ class RunContext {
     let deferredPending: string[] = [];
     this.vars = Object.fromEntries(workflowVariables(this.g.wf).map((v) => [v.name, defaultFor(v.type)]));
     this.varReducers = new Map(workflowVariables(this.g.wf).filter((v) => reducerOf(v) !== "replace").map((v) => [v.name, reducerOf(v)]));
+    // Run context (LangGraph runtime context) seeds {{placeholders}} for this run.
+    for (const f of workflowContext(this.g.wf)) {
+      const raw = this.req.context?.[f.name];
+      if (raw === undefined) continue;
+      this.vars[f.name] = f.type === "number" ? (Number.isFinite(Number(raw)) ? Number(raw) : 0) : f.type === "boolean" ? /^(true|yes|1)$/i.test(raw) : raw;
+    }
     if (this.req.resume) {
       const r = this.req.resume;
       this.messages = r.messages;

@@ -146,6 +146,8 @@ export interface Workflow {
   edges: WorkflowEdge[];
   /** Custom state variables (in addition to the conversation messages) */
   state?: StateVar[];
+  /** Values supplied per run (LangGraph runtime context) — user ID, tenant, flags… */
+  context?: ParamDef[];
 }
 
 export interface Project {

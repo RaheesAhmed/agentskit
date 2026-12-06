@@ -1,7 +1,7 @@
 import { WorkflowGraph, cfg } from "./graph";
 import { getComponent } from "./registry";
 import { prebuiltTool, providerInfo } from "./catalog";
-import { reducerOf, workflowVariables } from "./state";
+import { RESERVED_NAMES, reducerOf, workflowVariables } from "./state";
 import type { KeyValue, ParamDef, Workflow } from "./types";
 import { toIdent } from "../utils";
 
@@ -236,6 +236,19 @@ export function validateWorkflow(wf: Workflow): ValidationResult {
     if (labels.length > 1 && v && reducerOf(v) === "replace") {
       add("warning", `${labels.length} steps write “${name}” (${labels.join(", ")}) without a reducer, so LangGraph fails when they update it in the same step.`, undefined, "Open Variables and give it an Append, Add up or Merge rule, or write it from one step.");
     }
+  }
+
+  // Run context (LangGraph contextSchema) names must not collide with state.
+  for (const c of wf.context ?? []) {
+    const name = toIdent(c.name, "");
+    if (!name || RESERVED_NAMES.has(name)) {
+      add("warning", `Run context “${c.name || "(empty)"}” isn't a usable name.`, undefined, "Use letters, numbers and underscores; avoid messages, route, iterations, input and last_message.");
+    } else if (vars.some((v) => v.name === name)) {
+      add("warning", `Run context “${name}” has the same name as a variable, so the variable hides it.`, undefined, "Rename one of them.");
+    }
+  }
+  if ((wf.context ?? []).length && g.agents().length === 1 && wf.nodes.length <= 2) {
+    add("warning", "Run context needs a multi-step graph; a single agent doesn't read it yet.");
   }
 
   if (g.agents().length === 0 && !wf.nodes.some((n) => n.type === "graph.llm") && wf.nodes.length > 0)

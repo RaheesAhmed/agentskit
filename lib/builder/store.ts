@@ -3,7 +3,7 @@
 import { create } from "zustand";
 import { applyEdgeChanges, applyNodeChanges, type Edge, type EdgeChange, type Node, type NodeChange, type Connection } from "@xyflow/react";
 import { getComponent, flowOutputs } from "../workflow/registry";
-import type { PortKind, StateVar, Workflow, WorkflowEdge, WorkflowNode } from "../workflow/types";
+import type { ParamDef, PortKind, StateVar, Workflow, WorkflowEdge, WorkflowNode } from "../workflow/types";
 import { uid } from "../utils";
 import { logActivity } from "../store/history";
 import { getSettings } from "../store/settings";
@@ -77,6 +77,7 @@ interface Snapshot {
   nodes: AkNode[];
   edges: AkEdge[];
   stateVars: StateVar[];
+  contextVars: ParamDef[];
 }
 
 /** Where the component picker was opened from, and what it should connect to. */
@@ -101,6 +102,9 @@ interface BuilderState {
   /** Declared workflow variables */
   stateVars: StateVar[];
   setStateVars: (vars: StateVar[]) => void;
+  /** Per-run context keys (LangGraph contextSchema) */
+  contextVars: ParamDef[];
+  setContextVars: (vars: ParamDef[]) => void;
   past: Snapshot[];
   future: Snapshot[];
   /** bumps on every content change; drives autosave */
@@ -159,9 +163,10 @@ export function toAkEdge(e: WorkflowEdge): AkEdge {
   return { id: e.id, source: e.source, sourceHandle: e.sourceHandle, target: e.target, targetHandle: e.targetHandle, type: "ak", className: resource ? "resource" : undefined, data: { resource } };
 }
 
-export function toWorkflow(nodes: AkNode[], edges: AkEdge[], state: StateVar[] = []): Workflow {
+export function toWorkflow(nodes: AkNode[], edges: AkEdge[], state: StateVar[] = [], context: ParamDef[] = []): Workflow {
   return {
     state,
+    ...(context.length ? { context } : {}),
     nodes: nodes.map((n) => ({ id: n.id, type: n.data.kind, position: { x: Math.round(n.position.x), y: Math.round(n.position.y) }, data: { label: n.data.label, config: n.data.config } })),
     edges: edges.map((e) => ({ id: e.id, source: e.source, sourceHandle: e.sourceHandle ?? "out", target: e.target, targetHandle: e.targetHandle ?? "in" })),
   };
@@ -240,6 +245,11 @@ export const useBuilder = create<BuilderState>((set, get) => ({
     get().checkpoint("state-vars");
     set((s) => ({ stateVars: vars, revision: s.revision + 1 }));
   },
+  contextVars: [],
+  setContextVars: (vars) => {
+    get().checkpoint("context-vars");
+    set((s) => ({ contextVars: vars, revision: s.revision + 1 }));
+  },
   past: [],
   future: [],
   revision: 0,
@@ -266,6 +276,7 @@ export const useBuilder = create<BuilderState>((set, get) => ({
       nodes: wf.nodes.map(toAkNode),
       edges: wf.edges.map(toAkEdge),
       stateVars: wf.state ?? [],
+      contextVars: wf.context ?? [],
       past: [],
       future: [],
       revision: 0,
@@ -280,27 +291,27 @@ export const useBuilder = create<BuilderState>((set, get) => ({
   setName: (name) => set({ projectName: name }),
 
   checkpoint: (key) => {
-    const { nodes, edges, stateVars, past, lastCoalesceKey, lastCoalesceAt } = get();
+    const { nodes, edges, stateVars, contextVars, past, lastCoalesceKey, lastCoalesceAt } = get();
     const now = Date.now();
     if (key && key === lastCoalesceKey && now - lastCoalesceAt < 1200) {
       set({ lastCoalesceAt: now });
       return;
     }
-    set({ past: [...past.slice(-MAX_HISTORY + 1), { nodes, edges, stateVars }], future: [], lastCoalesceKey: key ?? null, lastCoalesceAt: now });
+    set({ past: [...past.slice(-MAX_HISTORY + 1), { nodes, edges, stateVars, contextVars }], future: [], lastCoalesceKey: key ?? null, lastCoalesceAt: now });
   },
 
   undo: () => {
-    const { past, future, nodes, edges, stateVars, revision } = get();
+    const { past, future, nodes, edges, stateVars, contextVars, revision } = get();
     const prev = past.at(-1);
     if (!prev) return;
-    set({ past: past.slice(0, -1), future: [{ nodes, edges, stateVars }, ...future], nodes: prev.nodes, edges: prev.edges, stateVars: prev.stateVars, revision: revision + 1, lastCoalesceKey: null });
+    set({ past: past.slice(0, -1), future: [{ nodes, edges, stateVars, contextVars }, ...future], nodes: prev.nodes, edges: prev.edges, stateVars: prev.stateVars, contextVars: prev.contextVars, revision: revision + 1, lastCoalesceKey: null });
   },
 
   redo: () => {
-    const { past, future, nodes, edges, stateVars, revision } = get();
+    const { past, future, nodes, edges, stateVars, contextVars, revision } = get();
     const next = future[0];
     if (!next) return;
-    set({ past: [...past, { nodes, edges, stateVars }], future: future.slice(1), nodes: next.nodes, edges: next.edges, stateVars: next.stateVars, revision: revision + 1, lastCoalesceKey: null });
+    set({ past: [...past, { nodes, edges, stateVars, contextVars }], future: future.slice(1), nodes: next.nodes, edges: next.edges, stateVars: next.stateVars, contextVars: next.contextVars, revision: revision + 1, lastCoalesceKey: null });
   },
 
   onNodesChange: (changes) => {

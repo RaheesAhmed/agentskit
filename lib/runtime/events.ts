@@ -45,6 +45,8 @@ export interface RunRequest {
   /** Prior turns, when the workflow has conversation memory */
   history?: RunMessage[];
   credentials: Record<string, string>;
+  /** Run context (LangGraph context): per-run values steps read with {{placeholders}}. */
+  context?: Record<string, string>;
   /** Text of uploaded documents referenced by the workflow, keyed by upload id */
   documents?: Record<string, { name: string; text: string }>;
   resume?: ResumeState;

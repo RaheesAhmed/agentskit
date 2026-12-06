@@ -35,6 +35,19 @@ export function workflowVariables(wf: Workflow): StateVar[] {
   return [...out.values()];
 }
 
+/** Declared run-context keys (LangGraph contextSchema), with valid identifiers only. */
+export function workflowContext(wf: Workflow): ParamDef[] {
+  const seen = new Set<string>();
+  const out: ParamDef[] = [];
+  for (const p of wf.context ?? []) {
+    const name = toIdent(p.name, "");
+    if (!name || RESERVED_NAMES.has(name) || seen.has(name)) continue;
+    seen.add(name);
+    out.push({ name, type: p.type === "number" || p.type === "boolean" ? p.type : "string", description: p.description ?? "" });
+  }
+  return out;
+}
+
 export function defaultFor(type: StateVarType): unknown {
   switch (type) {
     case "number":

@@ -116,9 +116,10 @@ def matches(text, operator: str, value: str) -> bool:
     return False
 
 
-def render(template: str, state: dict) -> str:
-    """Fills {{input}}, {{last_message}} and {{variable}} placeholders from the state."""
+def render(template: str, state: dict, runtime=None) -> str:
+    """Fills {{input}}, {{last_message}}, {{variable}} and {{context_key}} placeholders from the state and run context."""
     messages = state.get("messages", [])
+    ctx = getattr(runtime, "context", None) or {}
 
     def lookup(key: str) -> str:
         if key == "input":
@@ -129,6 +130,8 @@ def render(template: str, state: dict) -> str:
         if key == "last_message":
             return last_text(messages)
         value = state.get(key)
+        if value is None:
+            value = ctx.get(key)
         return as_text(value)
 
     return re.sub(r"\{\{\s*([\w.]+)\s*\}\}", lambda m: lookup(m.group(1)), template)

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Activity, Database, Maximize2, Minimize2, Play, Square, KeyRound, Check, X, Loader2, AlertCircle, MinusCircle, Pause, Wrench, ExternalLink, RotateCcw, MessageSquare, Info, ChevronDown } from "lucide-react";
+import { Activity, Database, Maximize2, Minimize2, Play, Square, KeyRound, Check, X, Loader2, AlertCircle, MinusCircle, Pause, Wrench, ExternalLink, RotateCcw, MessageSquare, Info, ChevronDown, Braces } from "lucide-react";
 import { useBuilder, toWorkflow, type StreamEntry, type ToolActivity } from "@/lib/builder/store";
 import { runRequirements } from "@/lib/runtime/requirements";
 import { credentialInfo, type MemoryItem, type RunEvent, type RunMessage, type ResumeState, type RunRequest } from "@/lib/runtime/events";
@@ -98,7 +98,8 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
   const applyRunEvents = useBuilder((s) => s.applyRunEvents);
   const resetRun = useBuilder((s) => s.resetRun);
   const stateVars = useBuilder((s) => s.stateVars);
-  const workflow = useMemo(() => toWorkflow(nodes, edges, stateVars), [nodes, edges, stateVars]);
+  const contextVars = useBuilder((s) => s.contextVars);
+  const workflow = useMemo(() => toWorkflow(nodes, edges, stateVars, contextVars), [nodes, edges, stateVars, contextVars]);
   const reqs = useMemo(() => runRequirements(workflow), [workflow]);
   const sample = String(nodes.find((n) => n.data.kind === "logic.input")?.data.config.sample ?? "");
   const [input, setInput] = useState(sample);
@@ -106,6 +107,14 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
   const [history, setHistory] = useState<RunMessage[]>([]);
   const [remember, setRemember] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [contextValues, setContextValues] = useState<Record<string, string>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(`agentskit:context:${projectId}`) ?? "{}") as Record<string, string>;
+    } catch {
+      return {};
+    }
+  });
+  const contextFields = workflow.context ?? [];
   // Long-term memory (LangGraph store) is kept in this browser per project.
   const memoryKey = `agentskit:memory:${projectId}`;
   const usesLongTerm = workflow.nodes.some((n) => n.type === "memory.longTerm");
@@ -169,6 +178,14 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
     useCallback((message: string) => setVoiceError(message), []),
   );
 
+  const saveContext = (patch: Record<string, string>) => {
+    setContextValues((prev) => {
+      const next = { ...prev, ...patch };
+      localStorage.setItem(`agentskit:context:${projectId}`, JSON.stringify(next));
+      return next;
+    });
+  };
+
   const run = async (resume?: ResumeState, text = input, replay?: RunRequest["replay"]) => {
     setVoiceError("");
     speech.stop();
@@ -191,7 +208,7 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
       const res = await fetch("/api/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workflow, input: text, history: reqs.hasMemory ? history : [], credentials: secretStore.all(), documents, resume, ...(replay ? { replay } : {}), ...subworkflowsFor(workflow, projectId), ...(usesLongTerm ? { memory } : {}), ...(tracing && secretStore.get("LANGSMITH_API_KEY") ? { tracing: { project: projectName } } : {}) }),
+        body: JSON.stringify({ workflow, input: text, history: reqs.hasMemory ? history : [], credentials: secretStore.all(), documents, resume, ...(Object.keys(contextValues).length ? { context: contextValues } : {}), ...(replay ? { replay } : {}), ...subworkflowsFor(workflow, projectId), ...(usesLongTerm ? { memory } : {}), ...(tracing && secretStore.get("LANGSMITH_API_KEY") ? { tracing: { project: projectName } } : {}) }),
         signal: ctrl.signal,
       });
       if (!res.ok || !res.body) throw new Error((await res.text()) || `Request failed (${res.status})`);
@@ -319,6 +336,30 @@ function TestTab({ projectId, projectName, onFocusNode }: { projectId: string; p
           <p className="mt-2 flex items-start gap-1.5 text-[11.5px] text-err">
             <AlertCircle className="mt-px size-3.5 shrink-0" /> {voiceError}
           </p>
+        )}
+        {contextFields.length > 0 && (
+          <div className="mt-4 rounded-xl border border-line p-3">
+            <div className="flex items-center gap-2 text-[12.5px] font-semibold">
+              <Braces className="size-3.5 text-muted" /> Run context
+            </div>
+            <div className="mt-2.5 grid gap-2 sm:grid-cols-2">
+              {contextFields.map((f) => (
+                <label key={f.name} className="block">
+                  <span className="mb-1 block font-mono text-[11.5px] text-muted" title={f.description}>
+                    {f.name}
+                  </span>
+                  <Input
+                    value={contextValues[f.name] ?? ""}
+                    onChange={(e) => saveContext({ [f.name]: e.target.value })}
+                    placeholder={f.type === "number" ? "0" : f.type === "boolean" ? "true / false" : "e.g. user-123"}
+                    aria-label={`Run context ${f.name}`}
+                    className="h-8 text-[12.5px]"
+                  />
+                </label>
+              ))}
+            </div>
+            <p className="mt-2 text-[11.5px] text-faint">Passed as LangGraph runtime context — kept in this browser, not in the graph state.</p>
+          </div>
         )}
         {reqs.hasMemory && <p className="mt-2 flex items-center gap-1.5 text-[11.5px] text-muted"><MessageSquare className="size-3.5" /> Memory is attached — follow-up runs continue the conversation.</p>}
         {usesLongTerm && <LongTermMemory items={memory} onClear={() => setMemory([])} />}

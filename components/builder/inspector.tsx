@@ -1,14 +1,14 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronRight, Copy, Trash2, Plus, Info, AlertTriangle, AlertCircle, CheckCircle2, ArrowUpRight, Check } from "lucide-react";
+import { ChevronRight, Copy, Trash2, Plus, Info, AlertTriangle, AlertCircle, CheckCircle2, ArrowUpRight, Check, Braces } from "lucide-react";
 import { useBuilder, type AkNode, type NodeRun, type ToolActivity } from "@/lib/builder/store";
 import { getComponent, categoryOf, COMPONENTS } from "@/lib/workflow/registry";
 import type { ComponentDef, PortDef } from "@/lib/workflow/types";
 import { FieldEditor } from "./fields";
 import { toWorkflow } from "@/lib/builder/store";
 import { workflowVariables, TYPE_LABELS, RESERVED_NAMES, REDUCERS_FOR, REDUCER_LABELS, reducerOf } from "@/lib/workflow/state";
-import type { StateReducer, StateVar, StateVarType } from "@/lib/workflow/types";
+import type { ParamDef, StateReducer, StateVar, StateVarType } from "@/lib/workflow/types";
 import { Select } from "../ui/field";
 import { Variable } from "lucide-react";
 import { NodeIcon } from "../ui/node-icon";
@@ -216,7 +216,8 @@ function NodeInspector({ node, validation, onFocusNode }: { node: AkNode; valida
   const nodesAll = useBuilder((s) => s.nodes);
   const edgesAll = useBuilder((s) => s.edges);
   const stateVars = useBuilder((s) => s.stateVars);
-  const variables = workflowVariables(toWorkflow(nodesAll, edgesAll, stateVars));
+  const contextVars = useBuilder((s) => s.contextVars);
+  const variables = workflowVariables(toWorkflow(nodesAll, edgesAll, stateVars, contextVars));
   const usesTemplates = node.data.kind.startsWith("graph.") && node.data.kind !== "graph.tools" && node.data.kind !== "graph.code";
 
   const visible = def.fields.filter((f) => !f.showIf || f.showIf.equals.includes(cfg[f.showIf.key] as string));
@@ -619,6 +620,71 @@ function VariablesPanel() {
               <span className="ml-auto truncate text-[11px] text-faint">{v.description}</span>
             </div>
           ))}
+        </div>
+      )}
+      <RunContextPanel />
+    </div>
+  );
+}
+
+/** Values supplied per run (LangGraph runtime context) instead of being saved in state. */
+function RunContextPanel() {
+  const contextVars = useBuilder((s) => s.contextVars);
+  const setContextVars = useBuilder((s) => s.setContextVars);
+  const stateVars = useBuilder((s) => s.stateVars);
+  const update = (i: number, patch: Partial<ParamDef>) => setContextVars(contextVars.map((v, j) => (j === i ? { ...v, ...patch } : v)));
+  const variableNames = new Set(workflowVariables(toWorkflow([], [], stateVars, contextVars)).map((v) => v.name));
+
+  return (
+    <div className="mt-5 border-t border-line pt-4">
+      <div className="mb-2 flex items-center justify-between">
+        <span className="flex items-center gap-1.5 text-[12px] font-medium text-faint" title="LangGraph runtime context: passed when the graph runs, never written to state.">
+          <Braces className="size-3.5" /> Run context
+        </span>
+        <button
+          onClick={() => {
+            let name = "user_id";
+            let i = 2;
+            const taken = new Set([...contextVars.map((v) => v.name), ...variableNames]);
+            while (taken.has(name)) name = `user_id_${i++}`;
+            setContextVars([...contextVars, { name, type: "string", description: "" }]);
+          }}
+          className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium text-accent hover:bg-accent-soft"
+        >
+          <Plus className="size-3" /> Add
+        </button>
+      </div>
+      {contextVars.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-line px-3 py-2.5 text-[12px] leading-relaxed text-muted">
+          Values supplied per run instead of typed by the user — user ID, tenant, feature flags. Steps read them with {"{{user_id}}"} placeholders; the Test panel asks for them each run.
+        </p>
+      ) : (
+        <div className="space-y-1.5">
+          {contextVars.map((v, i) => {
+            const clash = variableNames.has(toIdent(v.name, ""));
+            return (
+              <div key={i} className="rounded-lg border border-line bg-subtle p-2">
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    value={v.name}
+                    onChange={(e) => update(i, { name: e.target.value.replace(/[^a-zA-Z0-9_]/g, "_") })}
+                    aria-label="Context name"
+                    className={cn("h-7 flex-1 font-mono text-[12px]", clash && "border-err")}
+                  />
+                  <Select value={v.type} onChange={(e) => update(i, { type: e.target.value as ParamDef["type"] })} aria-label="Context type" className="h-7 w-24 text-[12px]">
+                    <option value="string">Text</option>
+                    <option value="number">Number</option>
+                    <option value="boolean">Yes / No</option>
+                  </Select>
+                  <button onClick={() => setContextVars(contextVars.filter((_, j) => j !== i))} className="text-faint hover:text-err" aria-label={`Remove ${v.name}`}>
+                    <Trash2 className="size-3.5" />
+                  </button>
+                </div>
+                <Input value={v.description ?? ""} onChange={(e) => update(i, { description: e.target.value })} placeholder="What it means (optional)" aria-label="Context description" className="mt-1.5 h-7 text-[12px]" />
+                {clash && <p className="mt-1 text-[11px] text-err">A variable already has this name — pick another.</p>}
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

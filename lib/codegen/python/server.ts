@@ -2,6 +2,7 @@
 
 import type { VoiceConfig } from "../../workflow/voice";
 import type { WorkflowNode } from "../../workflow/types";
+import { workflowContext } from "../../workflow/state";
 import type { GeneratedFile } from "../generate";
 import { addDep, py, type PyCtx } from "./base";
 
@@ -28,6 +29,8 @@ export function buildServer(ctx: PyCtx, o: ServerOptions): GeneratedFile[] {
   addDep(ctx, "python-dotenv", ">=1.0.1");
   const files: GeneratedFile[] = [];
   const memoryClose = o.checkpointer || o.store;
+  // Run context (context_schema) — per-run values steps read as {{placeholders}}.
+  const hasContext = !o.singleAgent && workflowContext(ctx.project.workflow).length > 0;
 
   files.push({
     path: "src/server.py",
@@ -101,7 +104,9 @@ class ChatRequest(BaseModel):
     message: str | None = Field(default=None, min_length=1, max_length=100_000)
     messages: list[ChatMessage] | None = Field(default=None, max_length=200)
     thread_id: str | None = Field(default=None, min_length=1, max_length=200)
-    user_id: str | None = Field(default=None, min_length=1, max_length=200)
+    user_id: str | None = Field(default=None, min_length=1, max_length=200)${hasContext ? `
+    # Values your prompts read as {{name}} (LangGraph runtime context).
+    context: dict[str, str | float | bool] | None = None` : ""}
 
 
 ${o.canResume ? `class ResumeRequest(BaseModel):
@@ -113,11 +118,12 @@ def input_for(body: ChatRequest) -> dict:
     return {"messages": [m.model_dump() for m in body.messages] if body.messages else [{"role": "user", "content": body.message}]}
 
 
-def config_for(thread_id: str, user_id: str | None = None) -> dict:
+def config_for(thread_id: str, user_id: str | None = None, context: dict | None = None) -> dict:
     return {
         "configurable": {"thread_id": thread_id, "user_id": user_id or "default"},
         "recursion_limit": RECURSION_LIMIT,
         "durability": DURABILITY,
+        **({"context": context} if context else {}),
     }
 
 
@@ -190,7 +196,7 @@ async def invoke(body: ChatRequest) -> dict:
     if not body.message and not body.messages:
         raise HTTPException(status_code=400, detail="Send a message (or a messages array).")
     thread_id = body.thread_id or str(uuid.uuid4())
-    result = await graph.ainvoke(input_for(body), config_for(thread_id, body.user_id))
+    result = await graph.ainvoke(input_for(body), config_for(thread_id, body.user_id${hasContext ? ", body.context" : ""}))
     return summarize(result, thread_id)
 
 
@@ -209,7 +215,7 @@ async def stream(body: ChatRequest, request: Request) -> StreamingResponse:
         try:
             stream = graph.astream(
                 input_for(body),
-                config_for(thread_id, body.user_id),
+                config_for(thread_id, body.user_id${hasContext ? ", body.context" : ""}),
                 stream_mode=["messages", "updates", "tools", "custom"],
                 subgraphs=True,
             )
@@ -282,7 +288,7 @@ async def raw_events(body: ChatRequest, request: Request) -> StreamingResponse:
     async def events():
         stream = graph.astream(
             input_for(body),
-            config_for(thread_id, body.user_id),
+            config_for(thread_id, body.user_id${hasContext ? ", body.context" : ""}),
             stream_mode=["values", "updates", "messages", "tools", "tasks", "checkpoints", "custom"],
             subgraphs=True,
         )
@@ -331,10 +337,10 @@ if __name__ == "__main__":
     content: `"""Command-line entry point: \`uv run python -m src.index "your message"\`."""
 
 import asyncio
-${o.checkpointer ? "import os\n" : ""}import uuid
+${o.checkpointer || hasContext ? "import os\n" : ""}import uuid
 
 from dotenv import load_dotenv
-${o.hasApproval ? "import json\nfrom langgraph.types import Command\n" : ""}from src.graph import graph${o.checkpointer ? "\nfrom src import memory" : ""}
+${o.hasApproval ? "import json\n" : hasContext ? "import json\n" : ""}${o.hasApproval ? "from langgraph.types import Command\n" : ""}from src.graph import graph${o.checkpointer ? "\nfrom src import memory" : ""}
 from src.helpers import last_text
 
 load_dotenv()
@@ -344,7 +350,7 @@ INPUT = " ".join(__import__("sys").argv[1:]) or SAMPLE
 CONFIG = {
     "configurable": {"thread_id": ${defaultThread}},
     "recursion_limit": ${o.recursionLimit},
-    "durability": ${py(o.durability)},
+    "durability": ${py(o.durability)},${hasContext ? `\n    # Per-run values your prompts read as {{name}} (JSON).\n    "context": json.loads(os.environ.get("RUN_CONTEXT", "{}")),` : ""}
 }
 
 ${o.hasApproval ? `async def ask(text: str) -> str:
