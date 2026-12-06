@@ -438,7 +438,17 @@ export function buildMemory(ctx: PyCtx): {
     plan.checkpointer = { backend: kind, envName, label: persistent.data.label };
     addDep(ctx, kind === "sqlite" ? "langgraph-checkpoint-sqlite" : kind === "redis" ? "langgraph-checkpoint-redis" : kind === "mongodb" ? "langgraph-checkpoint-mongodb" : "langgraph-checkpoint-postgres");
   } else if (memoryNodes.some((n) => ["memory.conversation", "memory.checkpoint", "memory.shortTerm"].includes(n.type))) {
-    plan.inMemory = true;
+    // Conversation/checkpoint memory: in-process by default, or a real database from the node's Storage choice.
+    const memNode = memoryNodes.find((n) => n.type === "memory.conversation" || n.type === "memory.checkpoint");
+    const backend = memNode ? cfg<string>(memNode, "backend", "memory") : "memory";
+    if (memNode && (backend === "sqlite" || backend === "postgres")) {
+      const envName = cfg<string>(memNode, "connectionEnv", "DATABASE_URL") || "DATABASE_URL";
+      ctx.env.set(envName, backend === "sqlite" ? "SQLite file for checkpoints, e.g. ./checkpoints.db" : "Postgres connection string for checkpoints");
+      plan.checkpointer = { backend, envName, label: memNode.data.label };
+      addDep(ctx, backend === "sqlite" ? "langgraph-checkpoint-sqlite" : "langgraph-checkpoint-postgres");
+    } else {
+      plan.inMemory = true;
+    }
   }
   const longTerm = memoryNodes.find((n) => n.type === "memory.longTerm");
   if (longTerm) {

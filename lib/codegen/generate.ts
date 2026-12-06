@@ -628,8 +628,24 @@ export const ${name} = [
     }
     checkpointer = "memory.checkpointer";
   } else if (memNodes.some((n) => ["memory.conversation", "memory.checkpoint", "memory.shortTerm"].includes(n.type))) {
-    memImports.add("@langchain/langgraph", "MemorySaver");
-    memLines.push(`// Conversation / checkpoint memory (in-process). Swap for PostgresSaver in production.\nexport const checkpointer = new MemorySaver();`);
+    // Conversation/checkpoint memory: in-process by default, or a real database from the node's Storage choice.
+    const memNode = memNodes.find((n) => n.type === "memory.conversation" || n.type === "memory.checkpoint");
+    const backend = memNode ? cfg<string>(memNode, "backend", "memory") : "memory";
+    const e = (memNode && cfg<string>(memNode, "connectionEnv", "DATABASE_URL")) || "DATABASE_URL";
+    if (backend === "sqlite") {
+      deps.add("@langchain/langgraph-checkpoint-sqlite");
+      env.set(e, "SQLite file for checkpoints, e.g. ./checkpoints.db");
+      memImports.add("@langchain/langgraph-checkpoint-sqlite", "SqliteSaver");
+      memLines.push(`// ${memNode!.data.label}: durable checkpoints in a SQLite file\nexport const checkpointer = SqliteSaver.fromConnString(process.env.${e} ?? "./checkpoints.db");`);
+    } else if (backend === "postgres") {
+      deps.add("@langchain/langgraph-checkpoint-postgres");
+      env.set(e, "Postgres connection string for checkpoints");
+      memImports.add("@langchain/langgraph-checkpoint-postgres", "PostgresSaver");
+      memLines.push(`// ${memNode!.data.label}: durable checkpoints in Postgres\nexport const checkpointer = PostgresSaver.fromConnString(process.env.${e}${T("!")});\nawait checkpointer.setup();`);
+    } else {
+      memImports.add("@langchain/langgraph", "MemorySaver");
+      memLines.push(`// Conversation / checkpoint memory (in-process). Choose SQLite or Postgres on the memory step for production.\nexport const checkpointer = new MemorySaver();`);
+    }
     checkpointer = "memory.checkpointer";
   }
   const longTerm = memNodes.find((n) => n.type === "memory.longTerm");
