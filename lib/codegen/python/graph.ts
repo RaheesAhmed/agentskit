@@ -189,9 +189,10 @@ export function buildGraph(ctx: PyCtx, opts: GraphOptions): GraphResult {
         const slug = pyName(child.name, "sub_workflow");
         subProjects.set(slug, child);
         imports.from(`src.subgraphs.${slug}.graph`, "graph", `${slug}_graph`);
+        imports.from("langchain_core.runnables", "RunnableConfig");
         helpers.add("last_text");
         nodeFns.push(
-          `# ${n.data.label}: runs the “${child.name.replace(/[\n*/]/g, " ")}” workflow as a subgraph (its own state, shares the conversation)\nasync def ${fn}(state: State) -> dict:\n    result = await ${slug}_graph.ainvoke({"messages": state.get("messages", [])})\n    answer = result["messages"][-1]\n    return {${outVar ? `${py(outVar)}: last_text([answer])` : '"messages": [answer]'}}`,
+          `# ${n.data.label}: runs the “${child.name.replace(/[\n*/]/g, " ")}” workflow as a subgraph (its own state, shares the conversation and thread)\nasync def ${fn}(state: State, config: RunnableConfig) -> dict:\n    result = await ${slug}_graph.ainvoke({"messages": state.get("messages", [])}, config)\n    answer = result["messages"][-1]\n    return {${outVar ? `${py(outVar)}: last_text([answer])` : '"messages": [answer]'}}`,
         );
         break;
       }
@@ -298,10 +299,18 @@ export function buildGraph(ctx: PyCtx, opts: GraphOptions): GraphResult {
         );
         break;
       }
-      case "graph.code":
-        ctx.warnings.push(`${n.data.label}: custom JavaScript code was not translated; the Python step is a pass-through.`);
-        nodeFns.push(`# ${n.data.label}: custom code (JavaScript was not translated)\nasync def ${fn}(state: State) -> dict:\n    return {}`);
+      case "graph.code": {
+        const pyBody = String(cfg(n, "codePython", "") || "").trim();
+        if (pyBody) {
+          imports.from("langchain_core.messages", "AIMessage");
+          if (/\bCommand\b/.test(pyBody)) imports.from("langgraph.types", "Command");
+          nodeFns.push(`# ${n.data.label}: custom code\nasync def ${fn}(state: State) -> dict:\n${indent(pyBody, 4)}`);
+        } else {
+          ctx.warnings.push(`${n.data.label}: add the Python body (or the step is a pass-through in Python exports).`);
+          nodeFns.push(`# ${n.data.label}: no Python body — pass-through\nasync def ${fn}(state: State) -> dict:\n    return {}`);
+        }
         break;
+      }
       default:
         if (isAgentType(n.type)) {
           helpers.add("last_text");
@@ -350,6 +359,23 @@ export function buildGraph(ctx: PyCtx, opts: GraphOptions): GraphResult {
   const exitName = (n: WorkflowNode) => (n.type === "graph.map" ? `${ctx.gName(n)}_collect` : ctx.gName(n));
   const inputNode = ctx.g.inputs()[0];
   if (inputNode && ctx.used.has(inputNode.id)) builder.push(`builder.add_edge(START, ${py(ctx.gName(inputNode))})`);
+
+  // Graph-wide defaults from the Input node; per-node policies override them.
+  const defaults: string[] = [];
+  const dRetries = Number(inputNode?.data.config.defaultRetries) || 0;
+  const dTimeout = Number(inputNode?.data.config.defaultTimeoutMs) || 0;
+  const dTtl = Number(inputNode?.data.config.defaultCacheTtl) || 0;
+  if (dRetries > 0) {
+    imports.from("langgraph.types", "RetryPolicy");
+    defaults.push(`retry_policy=RetryPolicy(max_attempts=${dRetries + 1})`);
+  }
+  if (dTimeout > 0) defaults.push(`timeout=${(dTimeout / 1000).toFixed(3)}`);
+  if (dTtl > 0) {
+    imports.from("langgraph.types", "CachePolicy");
+    usesNodeCache = true;
+    defaults.push(`cache_policy=CachePolicy(ttl=${dTtl})`);
+  }
+  const defaultsLine = defaults.length ? `builder.set_node_defaults(${defaults.join(", ")})\n` : "";
   const parallels = flow.filter((n) => n.type === "logic.parallel");
   const reachableFrom = (startId: string) => {
     const seen = new Set<string>();
@@ -400,11 +426,19 @@ export function buildGraph(ctx: PyCtx, opts: GraphOptions): GraphResult {
     }
   }
 
-  if (usesNodeCache) imports.from("langgraph.cache.memory", "InMemoryCache");
+  if (usesNodeCache) {
+    const sqlite = inputNode && cfg(inputNode, "cacheBackend", "memory") === "sqlite";
+    if (sqlite) {
+      imports.from("langgraph.cache.sqlite", "SqliteCache");
+      addDep(ctx, "langgraph-checkpoint-sqlite", ">=3.1.0");
+    } else {
+      imports.from("langgraph.cache.memory", "InMemoryCache");
+    }
+  }
   const compile = [
     opts.checkpointer ? "checkpointer=memory.checkpointer" : "",
     opts.store ? "store=memory.store" : "",
-    usesNodeCache ? "cache=InMemoryCache()" : "",
+    usesNodeCache ? (inputNode && cfg(inputNode, "cacheBackend", "memory") === "sqlite" ? `cache=SqliteCache(path=".langgraph-cache.sqlite")` : "cache=InMemoryCache()") : "",
   ].filter(Boolean);
   if (compile.some((c) => c.includes("memory."))) ctx.needs.memory = true;
   if (usesModels) ctx.needs.models = true;
@@ -434,7 +468,7 @@ export function buildGraph(ctx: PyCtx, opts: GraphOptions): GraphResult {
     ...mapNodes.map((m) => `    ${m.id}_results: Annotated[list[dict], _collect]`),
     ...variables.map((v) => `${v.description ? `    # ${v.description}\n` : ""}    ${pyName(v.name)}: ${stateVarType(v)}`),
   ];
-  const body = `def _merge_dicts(prev, new):\n    return {**(prev or {}), **(new or {})}\n\n\ndef _collect(prev, new):\n    if new is None:\n        return []\n    return (prev or []) + new\n\n\nclass State(TypedDict, total=False):\n${stateLines.join("\n")}\n\n\n${nodeFns.join("\n\n")}\n\n\nbuilder = StateGraph(State)\n${builder.join("\n")}\n\n\ngraph = builder.compile(${compile.length ? compile.join(", ") : ""})\n`;
+  const body = `def _merge_dicts(prev, new):\n    return {**(prev or {}), **(new or {})}\n\n\ndef _collect(prev, new):\n    if new is None:\n        return []\n    return (prev or []) + new\n\n\nclass State(TypedDict, total=False):\n${stateLines.join("\n")}\n\n\n${nodeFns.join("\n\n")}\n\n\nbuilder = StateGraph(State)\n${builder.join("\n")}\n\n\n${defaultsLine}graph = builder.compile(${compile.length ? compile.join(", ") : ""})\n`;
 
   if (opts.singleAgent) {
     const a = opts.singleAgent;

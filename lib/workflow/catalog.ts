@@ -396,7 +396,7 @@ export const PACKAGE_VERSIONS: Record<string, string> = {
   "@composio/langchain": "^0.11.2",
   langchain: "^1.6.2",
   "@langchain/core": "^1.3.5",
-  "@langchain/langgraph": "^1.7.1",
+  "@langchain/langgraph": "^1.7.7",
   "@langchain/langgraph-checkpoint": "^1.2.2",
   "@langchain/openai": "^1.8.1",
   "@langchain/anthropic": "^1.6.0",

@@ -1225,7 +1225,7 @@ const ${base}Fanout = (state${T(": typeof State.State")}) => {
         const alias = `${toCamel(slug)}Graph`;
         gImports.add(`./subgraphs/${slug}/graph.js`, "graph", alias);
         nodeFns.push(
-          `// ${n.data.label}: runs the “${child.name.replace(/[\n*/]/g, " ")}” workflow as a subgraph (its own state, shares the conversation)\n${N(fn)} async (state) => {\n  const result = await ${alias}.invoke({ messages: state.messages });\n  const answer = result.messages.at(-1);\n  return { ${outVar ? `${outVar}: answer?.text ?? ""` : "messages: answer ? [answer] : []"} };\n};`,
+          `// ${n.data.label}: runs the “${child.name.replace(/[\n*/]/g, " ")}” workflow as a subgraph (its own state, shares the conversation and thread)\n${N(fn)} async (state, config) => {\n  const result = await ${alias}.invoke({ messages: state.messages }, config);\n  const answer = result.messages.at(-1);\n  return { ${outVar ? `${outVar}: answer?.text ?? ""` : "messages: answer ? [answer] : []"} };\n};`,
         );
         break;
       }
@@ -1315,7 +1315,9 @@ const ${base}Fanout = (state${T(": typeof State.State")}) => {
       }
       case "graph.code": {
         needsGraph.aiMessage = true;
-        nodeFns.push(`// ${n.data.label}: custom code\n${N(fn)} async (state) => {\n${indent(cfg<string>(n, "code", "return {};"), 2)}\n};`);
+        const body = cfg<string>(n, "code", "return {};");
+        if (/\bCommand\b/.test(body)) gImports.add("@langchain/langgraph", "Command");
+        nodeFns.push(`// ${n.data.label}: custom code\n${N(fn)} async (state) => {\n${indent(body, 2)}\n};`);
         break;
       }
       default:
@@ -1352,6 +1354,9 @@ const ${base}Fanout = (state${T(": typeof State.State")}) => {
   const exitName = (n: WorkflowNode) => (n.type === "graph.map" ? `${gName(n)}_collect` : gName(n));
 
   const inputNode = g.inputs()[0];
+  if (singleAgent && ["defaultRetries", "defaultTimeoutMs", "defaultCacheTtl"].some((k) => Number(inputNode?.data.config[k]) > 0)) {
+    warnings.push("Graph defaults apply to multi-step workflows. This workflow is one agent, so the Input defaults are not used.");
+  }
   if (inputNode && used.has(inputNode.id)) builder.push(`  .addEdge(START, ${str(gName(inputNode))})`);
   const parallels = flow.filter((n) => n.type === "logic.parallel");
   const reachableFrom = (startId: string) => {
@@ -1405,6 +1410,23 @@ const ${base}Fanout = (state${T(": typeof State.State")}) => {
     gImports.add("@langchain/langgraph-checkpoint", "InMemoryCache");
     deps.add("@langchain/langgraph-checkpoint");
   }
+  // Graph-wide defaults from the Input node; per-node policies override them.
+  const nodeDefaults: string[] = [];
+  const dRetries = Number(inputNode?.data.config.defaultRetries) || 0;
+  const dTimeout = Number(inputNode?.data.config.defaultTimeoutMs) || 0;
+  const dTtl = Number(inputNode?.data.config.defaultCacheTtl) || 0;
+  if (dRetries > 0) nodeDefaults.push(`retryPolicy: { maxAttempts: ${dRetries + 1}, initialInterval: 500, backoffFactor: 2 }`);
+  if (dTimeout > 0) nodeDefaults.push(`timeout: ${dTimeout}`);
+  if (dTtl > 0) {
+    nodeDefaults.push(`cachePolicy: { ttl: ${dTtl} }`);
+    usesNodeCache = true;
+    gImports.add("@langchain/langgraph-checkpoint", "InMemoryCache");
+    deps.add("@langchain/langgraph-checkpoint");
+  }
+  if (dTtl > 0 && inputNode && cfg(inputNode, "cacheBackend", "memory") === "sqlite") {
+    warnings.push("SQLite cache is available in Python exports only; the TypeScript export uses in-memory caching.");
+  }
+  const nodeDefaultsExpr = nodeDefaults.length ? `  .setNodeDefaults({ ${nodeDefaults.join(", ")} })\n` : "";
   const compileOpts = [checkpointer && `checkpointer: ${checkpointer}`, store && `store: ${store}`, usesNodeCache && "cache: new InMemoryCache()"].filter(Boolean);
   if (!singleAgent) graphHelpers.forEach((h) => {
     helpersUsed.add(h);
@@ -1442,7 +1464,7 @@ ${nodeFns.join("\n\n")}
 
 export const graph = new StateGraph(State)
 ${builder.join("\n")}
-  .compile(${compileOpts.length ? `{ ${compileOpts.join(", ")} }` : ""});
+${nodeDefaultsExpr}  .compile(${compileOpts.length ? `{ ${compileOpts.join(", ")} }` : ""});
 `;
 
   // ── index

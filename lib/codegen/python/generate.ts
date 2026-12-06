@@ -72,6 +72,9 @@ export function generatePythonProject(input: Project, opts: GenerateOptions = {}
   const singleAgent = agents.singleAgent;
   const graph = buildGraph(ctx, { singleAgent, checkpointer: memory.checkpointer, store: memory.store });
   const inputNode = g.inputs()[0];
+  if (singleAgent && ["defaultRetries", "defaultTimeoutMs", "defaultCacheTtl"].some((k) => Number(inputNode?.data.config[k]) > 0)) {
+    ctx.warnings.push("Graph defaults apply to multi-step workflows. This workflow is one agent, so the Input defaults are not used.");
+  }
   const outputNode = g.outputs()[0];
   const hasApproval = flow.some((n) => n.type === "logic.approval" || n.type === "graph.askHuman") || nodes.some((n) => n.type === "middleware.humanInTheLoop");
   const voice = voiceConfig(project.workflow);
