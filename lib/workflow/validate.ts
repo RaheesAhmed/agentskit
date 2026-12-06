@@ -102,9 +102,17 @@ export function validateWorkflow(wf: Workflow): ValidationResult {
       if (t === "stdio" && !cfg(node, "command", "")) add("error", `${label}: enter the command that starts the server.`, node.id);
     }
     if (node.type === "skill.directory") {
-      const consumers = g.consumers(node.id);
-      if (consumers.some((c) => c.type !== "agent.deep" || cfg(c, "backend") !== "disk")) {
-        add("warning", `${label} only works with a DeepAgent using the Local disk filesystem.`, node.id);
+      const persistent = ["disk", "shell", "store", "composite"];
+      const backendOf = (c: (typeof wf.nodes)[number]) => {
+        if (c.type === "agent.deep") return cfg(c, "backend", "state");
+        if (c.type === "agent.sub") {
+          const parent = g.consumers(c.id)[0];
+          if (parent?.type === "agent.deep") return cfg(parent, "backend", "state");
+        }
+        return "state";
+      };
+      if (g.consumers(node.id).some((c) => !persistent.includes(backendOf(c)))) {
+        add("warning", `${label} only works with a DeepAgent that keeps files on disk or in the store.`, node.id);
       }
     }
     if (node.type === "skill.plugin" && cfg(node, "packageName", "") && !/^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/.test(cfg(node, "packageName", ""))) {
@@ -144,6 +152,23 @@ export function validateWorkflow(wf: Workflow): ValidationResult {
     if (node.type === "middleware.modelRouter" && used.has(node.id)) {
       const choices = ((node.data.config.choices as { key: string; value: string }[]) ?? []).filter((x) => x?.key && x?.value);
       if (!choices.length) add("error", `${label}: add at least one route.`, node.id, "Each row maps a route name to a model, e.g. fast → openai:gpt-5.4-mini.");
+    }
+    if (node.type === "agent.sub" && cfg(node, "mode") === "fork") {
+      const parent = g.consumers(node.id)[0];
+      if (parent && parent.type !== "agent.deep") {
+        add("warning", `${label}: fork mode only applies to sub-agents of a DeepAgent — ${parent.data.label} runs it isolated.`, node.id);
+      }
+      if (g.slot(node.id, "skills").length) {
+        add("error", `${label}: a forked sub-agent inherits the parent's skills and cannot declare its own.`, node.id);
+      }
+    }
+    if (node.type === "agent.deep" && cfg(node, "backend") === "composite") {
+      const routes = ((node.data.config.routes as { key: string; value: string }[]) ?? []).filter((x) => x?.key && x?.value);
+      if (!routes.length) add("error", `${label}: add at least one folder route.`, node.id, "Other paths stay virtual; route folders like /memories/ to the store.");
+      for (const route of routes) {
+        if (!route.key.endsWith("/")) add("warning", `${label}: route “${route.key}” should end with / to match the whole folder.`, node.id);
+        if (!["store", "disk"].includes(route.value)) add("error", `${label}: route “${route.key}” must use store or disk.`, node.id);
+      }
     }
     if (node.type === "tool.custom" && cfg(node, "mode") === "code") {
       add("info", `${label} uses custom code. It runs in exported code but not in the in-app test runner.`, node.id);

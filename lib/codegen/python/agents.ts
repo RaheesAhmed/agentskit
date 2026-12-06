@@ -332,6 +332,18 @@ export function buildAgents(ctx: PyCtx, memory: { checkpointer: boolean; store: 
       ? `, {"configurable": {"thread_id": f"{config.get('configurable', {}).get('thread_id', 'default')}:${pyName(cfg(s, "name", s.data.label)).replace(/_/g, "-")}"}}`
       : "";
 
+  /** Skill folders connected to an agent or sub-agent, as backend paths. */
+  const skillPathsOf = (n: WorkflowNode) => {
+    const paths: string[] = [];
+    const skillNodes = ctx.g.slot(n.id, "skills");
+    if (skillNodes.some((s) => s.type === "skill.add")) paths.push("/skills/");
+    skillNodes.filter((s) => s.type === "skill.directory").forEach((s) => paths.push(String(cfg(s, "path", "/skills/"))));
+    return paths;
+  };
+
+  /** Stores created for composite routes, reused as the agent's store. */
+  const compositeStores = new Map<string, string>();
+
   let deepUsed = false;
   for (const a of agentNodes) {    const model = modelOf(ctx, a);
     if (model) noteModels();
@@ -345,18 +357,25 @@ export function buildAgents(ctx: PyCtx, memory: { checkpointer: boolean; store: 
       const backendKind = cfg(a, "backend", "state");
       const onDisk = backendKind === "disk" || backendKind === "shell";
       const subs = ctx.g.slot(a.id, "agents").filter((s) => s.type === "agent.sub");
-      const skillNodes = ctx.g.slot(a.id, "skills");
-      const skillPaths: string[] = [];
-      if (onDisk || backendKind === "store") {
-        if (skillNodes.some((s) => s.type === "skill.add")) skillPaths.push("/skills/");
-        skillNodes.filter((s) => s.type === "skill.directory").forEach((s) => skillPaths.push(String(cfg(s, "path", "/skills/"))));
-      }
+      const persists = onDisk || backendKind === "store" || backendKind === "composite";
+      const skillPaths = persists ? skillPathsOf(a) : [];
       const subSpecs = subs.map((s) => {
         const srefs = toolRefsPy(ctx, s);
         noteRefs(srefs);
         const m = modelOf(ctx, s);
         const smw = middlewareFor(s);
-        return `{\n            "name": ${py(cfg(s, "name", s.data.label))},\n            "description": ${py(cfg(s, "description", ""))},\n            "system_prompt": ${promptOf(s, { inlineSkills: true })},\n            "tools": [${srefs.join(", ")}],${m ? `\n            "model": ${m},` : ""}${smw.length ? `\n            "middleware": [\n                ${smw.map((x) => indent(x, 16).trim()).join(",\n                ")},\n            ],` : ""}\n        }`;
+        const fork = cfg(s, "mode") === "fork";
+        const spaths = fork ? [] : skillPathsOf(s);
+        const sstruct = (cfg<ParamDef[]>(s, "structured", []) ?? []).filter((f) => f.name);
+        let sresp = "";
+        if (sstruct.length) {
+          const schema = ctx.v(s, "_output");
+          imports.from("pydantic", "BaseModel");
+          imports.from("pydantic", "Field");
+          schemas.push(pydanticClass(schema, sstruct));
+          sresp = `\n            "response_format": ${schema},`;
+        }
+        return `{\n            "name": ${py(cfg(s, "name", s.data.label))},\n            "description": ${py(cfg(s, "description", ""))},\n            "system_prompt": ${promptOf(s, { inlineSkills: !spaths.length })},\n            "tools": [${srefs.join(", ")}],${m ? `\n            "model": ${m},` : ""}${fork ? `\n            "mode": "fork",` : ""}${spaths.length ? `\n            "skills": ${pylit(spaths)},` : ""}${smw.length ? `\n            "middleware": [\n                ${smw.map((x) => indent(x, 16).trim()).join(",\n                ")},\n            ],` : ""}${sresp}\n        }`;
       });
       let backend = "";
       const rootDir = py(cfg(a, "rootDir", "./workspace"));
@@ -371,12 +390,41 @@ export function buildAgents(ctx: PyCtx, memory: { checkpointer: boolean; store: 
         imports.from("deepagents.backends", "StoreBackend");
         if (memory.store) {
           ctx.needs.memory = true;
-          backend = "StoreBackend(store=memory.store)";
+          backend = "StoreBackend(namespace=lambda rt: (\"filesystem\",), store=memory.store)";
         } else {
           imports.from("langgraph.store.memory", "InMemoryStore");
           lines.push(`# Persistent file store for ${a.data.label} (swap for a database-backed store in production)\n${ctx.v(a, "_store")} = InMemoryStore()`);
-          backend = `StoreBackend(store=${ctx.v(a, "_store")})`;
+          backend = `StoreBackend(namespace=lambda rt: ("filesystem",), store=${ctx.v(a, "_store")})`;
         }
+      } else if (backendKind === "composite") {
+        imports.from("deepagents.backends", "CompositeBackend");
+        imports.from("deepagents.backends", "StateBackend");
+        const routes = (cfg<{ key: string; value: string }[]>(a, "routes", []) ?? []).filter((x) => x?.key && x?.value);
+        let storeVar = "";
+        const storeRef = () => {
+          if (storeVar) return storeVar;
+          if (memory.store) {
+            ctx.needs.memory = true;
+            storeVar = "memory.store";
+          } else {
+            imports.from("langgraph.store.memory", "InMemoryStore");
+            lines.push(`# Persistent file store for ${a.data.label} (swap for a database-backed store in production)\n${ctx.v(a, "_store")} = InMemoryStore()`);
+            storeVar = ctx.v(a, "_store");
+            compositeStores.set(a.id, storeVar);
+          }
+          return storeVar;
+        };
+        const entries = routes.map((x) => {
+          const prefix = x.key.endsWith("/") ? x.key : `${x.key}/`;
+          if (x.value === "store") {
+            imports.from("deepagents.backends", "StoreBackend");
+            return `${py(prefix)}: StoreBackend(namespace=lambda rt: ("filesystem",), store=${storeRef()})`;
+          }
+          imports.from("deepagents.backends", "FilesystemBackend");
+          ctx.warnings.push(`${a.data.label}: files under ${prefix} are written to disk (${cfg(a, "rootDir", "./workspace")}).`);
+          return `${py(prefix)}: FilesystemBackend(root_dir=${rootDir}, virtual_mode=True)`;
+        });
+        backend = `CompositeBackend(default=StateBackend(), routes={${entries.join(", ")}})`;
       }
       const memoryFiles = (cfg<string[]>(a, "memoryFiles", []) ?? []).filter(Boolean);
       const protectedPaths = (cfg<string[]>(a, "protectedPaths", []) ?? []).filter(Boolean);
@@ -400,6 +448,7 @@ export function buildAgents(ctx: PyCtx, memory: { checkpointer: boolean; store: 
         `tools=[${refs.join(", ")}]`,
         subSpecs.length ? `subagents=[\n        ${subSpecs.join(",\n        ")},\n    ]` : "",
         backend ? `backend=${backend}` : "",
+        !memory.store && compositeStores.get(a.id) ? `store=${compositeStores.get(a.id)}` : "",
         deepStore,
         skillPaths.length ? `skills=${pylit(skillPaths)}` : "",
         memoryFiles.length ? `memory=${pylit(memoryFiles)}` : "",

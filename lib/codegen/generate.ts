@@ -905,6 +905,16 @@ export const ${name} = [
     const a = middle[0];
     return isAgentType(a.type) && a.type !== "agent.multi" && a.type !== "agent.sub" ? a : undefined;
   })();
+  /** Skill folders connected to an agent or sub-agent, as backend paths. */
+  const skillPathsOf = (n: WorkflowNode) => {
+    const paths: string[] = [];
+    const skillNodes = g.slot(n.id, "skills");
+    if (skillNodes.some((s) => s.type === "skill.add")) paths.push("/skills/");
+    skillNodes.filter((s) => s.type === "skill.directory").forEach((s) => paths.push(cfg(s, "path", "/skills/")));
+    return paths;
+  };
+  /** Stores created for composite routes, reused as the agent's store. */
+  const compositeStores = new Map<string, string>();
   /** A DeepAgent's store, when it or one of its sub-agents uses long-term memory. */
   const deepStore = (a: WorkflowNode) => {
     if (!store || !(usesStore(a) || g.slot(a.id, "agents").some(usesStore))) return "";
@@ -937,18 +947,18 @@ export const ${name} = [
       const backendKind = cfg(a, "backend", "state");
       const onDisk = backendKind === "disk" || backendKind === "shell";
       const subs = g.slot(a.id, "agents").filter((s) => s.type === "agent.sub");
-      const skillNodes = g.slot(a.id, "skills");
-      const skillPaths: string[] = [];
-      if (onDisk || backendKind === "store") {
-        if (skillNodes.some((s) => s.type === "skill.add")) skillPaths.push("/skills/");
-        skillNodes.filter((s) => s.type === "skill.directory").forEach((s) => skillPaths.push(cfg(s, "path", "/skills/")));
-      }
+      const persists = onDisk || backendKind === "store" || backendKind === "composite";
+      const skillPaths = persists ? skillPathsOf(a) : [];
       const subSpecs = subs.map((s) => {
         const srefs = toolRefs(s);
         noteRefs(srefs);
         const m = modelOf(s);
         const smw = middlewareFor(s);
-        return `{\n      name: ${str(cfg(s, "name", s.data.label))},\n      description: ${str(cfg(s, "description", ""))},\n      systemPrompt: ${indent(promptOf(s, { inlineSkills: true }), 6).trim()},\n      tools: [${srefs.join(", ")}],${m ? `\n      model: ${m},` : ""}${smw.length ? `\n      middleware: [${smw.map((x) => indent(x, 8).trim()).join(", ")}],` : ""}\n    }`;
+        const fork = cfg(s, "mode") === "fork";
+        const spaths = fork ? [] : skillPathsOf(s);
+        const sstruct = (cfg<ParamDef[]>(s, "structured", []) ?? []).filter((f) => f.name);
+        if (sstruct.length) aImports.addRaw(`import * as z from "zod";`);
+        return `{\n      name: ${str(cfg(s, "name", s.data.label))},\n      description: ${str(cfg(s, "description", ""))},\n      systemPrompt: ${indent(promptOf(s, { inlineSkills: !spaths.length }), 6).trim()},\n      tools: [${srefs.join(", ")}],${m ? `\n      model: ${m},` : ""}${fork ? `\n      mode: "fork",` : ""}${spaths.length ? `\n      skills: ${JSON.stringify(spaths)},` : ""}${smw.length ? `\n      middleware: [${smw.map((x) => indent(x, 8).trim()).join(", ")}],` : ""}${sstruct.length ? `\n      responseFormat: ${indent(zodFor(sstruct), 6).trim()},` : ""}\n    }`;
       });
       let backend = "";
       const rootDir = str(cfg(a, "rootDir", "./workspace"));
@@ -966,13 +976,42 @@ export const ${name} = [
           aImports.add("@langchain/langgraph", "InMemoryStore");
           aLines.push(`// Persistent file store for ${a.data.label} (swap for a database-backed store in production)\nconst ${v(a, "_store")} = new InMemoryStore();`);
         } else needs.memory = true;
+      } else if (backendKind === "composite") {
+        aImports.add("deepagents", "CompositeBackend");
+        aImports.add("deepagents", "StateBackend");
+        const routes = (cfg<KeyValue[]>(a, "routes", []) ?? []).filter((x) => x?.key && x?.value);
+        let storeVar: string | undefined;
+        const storeRef = () => {
+          if (storeVar) return storeVar;
+          if (store) {
+            needs.memory = true;
+            storeVar = store;
+          } else {
+            aImports.add("@langchain/langgraph", "InMemoryStore");
+            aLines.push(`// Persistent file store for ${a.data.label} (swap for a database-backed store in production)\nconst ${v(a, "_store")} = new InMemoryStore();`);
+            storeVar = v(a, "_store");
+            compositeStores.set(a.id, storeVar);
+          }
+          return storeVar;
+        };
+        const entries = routes.map((x) => {
+          const prefix = x.key.endsWith("/") ? x.key : `${x.key}/`;
+          if (x.value === "store") {
+            aImports.add("deepagents", "StoreBackend");
+            return `${JSON.stringify(prefix)}: new StoreBackend({ store: ${storeRef()} })`;
+          }
+          aImports.add("deepagents", "FilesystemBackend");
+          warnings.push(`${a.data.label}: files under ${prefix} are written to disk (${cfg(a, "rootDir", "./workspace")}).`);
+          return `${JSON.stringify(prefix)}: new FilesystemBackend({ rootDir: ${rootDir}, virtualMode: true })`;
+        });
+        backend = `new CompositeBackend(new StateBackend(), { ${entries.join(", ")} })`;
       }
       const memoryFiles = (cfg<string[]>(a, "memoryFiles", []) ?? []).filter(Boolean);
       const protectedPaths = (cfg<string[]>(a, "protectedPaths", []) ?? []).filter(Boolean);
       const mw = middlewareFor(a);
       const structured = (cfg<ParamDef[]>(a, "structured", []) ?? []).filter((f) => f.name);
       aLines.push(
-        `// ${a.data.label}: planning, files, sub-agents${skillPaths.length ? ", skills" : ""}${memoryFiles.length ? ", memory" : ""}\nexport const ${varName} = createDeepAgent({\n  name: ${str(name)},\n  model: ${model ?? missingModel},\n  systemPrompt: ${promptOf(a, { inlineSkills: !skillPaths.length })},\n  tools: [${refs.join(", ")}],${subSpecs.length ? `\n  subagents: [\n    ${subSpecs.join(",\n    ")},\n  ],` : ""}${backend ? `\n  backend: ${backend},` : ""}${deepStore(a)}${skillPaths.length ? `\n  skills: ${JSON.stringify(skillPaths)},` : ""}${memoryFiles.length ? `\n  memory: ${JSON.stringify(memoryFiles)},` : ""}${protectedPaths.length ? `\n  permissions: [{ operations: ["write"], paths: ${JSON.stringify(protectedPaths)}, mode: "deny" }],` : ""}${mw.length ? `\n  middleware: [\n    ${mw.map((m) => indent(m, 4).trim()).join(",\n    ")},\n  ],` : ""}${deepInterruptOn(a)}${structured.length ? `\n  responseFormat: ${indent(zodFor(structured), 2).trim()},` : ""}${persistence(a)}\n});`,
+        `// ${a.data.label}: planning, files, sub-agents${skillPaths.length ? ", skills" : ""}${memoryFiles.length ? ", memory" : ""}\nexport const ${varName} = createDeepAgent({\n  name: ${str(name)},\n  model: ${model ?? missingModel},\n  systemPrompt: ${promptOf(a, { inlineSkills: !skillPaths.length })},\n  tools: [${refs.join(", ")}],${subSpecs.length ? `\n  subagents: [\n    ${subSpecs.join(",\n    ")},\n  ],` : ""}${backend ? `\n  backend: ${backend},` : ""}${!store && compositeStores.get(a.id) ? `\n  store: ${compositeStores.get(a.id)},` : ""}${deepStore(a)}${skillPaths.length ? `\n  skills: ${JSON.stringify(skillPaths)},` : ""}${memoryFiles.length ? `\n  memory: ${JSON.stringify(memoryFiles)},` : ""}${protectedPaths.length ? `\n  permissions: [{ operations: ["write"], paths: ${JSON.stringify(protectedPaths)}, mode: "deny" }],` : ""}${mw.length ? `\n  middleware: [\n    ${mw.map((m) => indent(m, 4).trim()).join(",\n    ")},\n  ],` : ""}${deepInterruptOn(a)}${structured.length ? `\n  responseFormat: ${indent(zodFor(structured), 2).trim()},` : ""}${persistence(a)}\n});`,
       );
       if (structured.length) aImports.addRaw(`import * as z from "zod";`);
       continue;
