@@ -1793,6 +1793,7 @@ const NODE_POLICY_FIELDS: ConfigField[] = [
   { key: "cacheTtl", label: "Cache policy — TTL (s)", type: "number", min: 0, advanced: true, placeholder: "Off", help: "LangGraph node cache: reuse this step's result when it gets the same input again." },
   { key: "pauseBefore", label: "Breakpoint — pause before", type: "toggle", advanced: true, help: "Debugging breakpoint: the run stops before this step (interruptBefore). Needs memory so it can resume." },
   { key: "pauseAfter", label: "Breakpoint — pause after", type: "toggle", advanced: true, help: "Debugging breakpoint: the run stops after this step (interruptAfter). Needs memory so it can resume." },
+  { key: "defer", label: "Deferred — run after all other steps", type: "toggle", advanced: true, help: "LangGraph defers this step until every other pending task finishes (defer: true) — handy for summaries, logging or archiving after the answer." },
 ];
 for (const c of COMPONENTS) {
   if (!c.flowIn || c.category === "logic" || c.type === "logic.guardrail") continue;

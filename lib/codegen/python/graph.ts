@@ -348,8 +348,10 @@ export function buildGraph(ctx: PyCtx, opts: GraphOptions): GraphResult {
       usesNodeCache = true;
       options.push(`cache_policy=CachePolicy(ttl=${ttl})`);
     }
+    // LangGraph runs deferred nodes once nothing else is pending.
+    if (cfg<boolean>(n, "defer", false)) options.push("defer=True");
     if (n.type === "graph.tools") {
-      builder.push(`builder.add_node(${py(id)}, ${id}_tool_node)`);
+      builder.push(`builder.add_node(${py(id)}, ${id}_tool_node${options.length ? `, ${options.join(", ")}` : ""})`);
     } else {
       builder.push(`builder.add_node(${py(id)}, ${fn}${options.length ? `, ${options.join(", ")}` : ""})`);
     }

@@ -26,6 +26,8 @@ export interface ResumeState {
   vars?: Record<string, unknown>;
   /** Nodes still waiting to run besides the approval node */
   frontier: string[];
+  /** Deferred steps (defer: true) that were waiting for the graph to drain */
+  deferred?: string[];
   /** An agent paused by tool approvals: its serialized checkpoint, to resume it. */
   agent?: { checkpoint: string; threadId: string; count: number };
 }

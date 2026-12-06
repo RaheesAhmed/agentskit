@@ -158,6 +158,8 @@ class RunContext {
     const started = Date.now();
     const input = this.g.inputs()[0];
     let frontier: string[];
+    /** Deferred steps wait here until nothing else can run (defer: true). */
+    let deferredPending: string[] = [];
     this.vars = Object.fromEntries(workflowVariables(this.g.wf).map((v) => [v.name, defaultFor(v.type)]));
     this.varReducers = new Map(workflowVariables(this.g.wf).filter((v) => reducerOf(v) !== "replace").map((v) => [v.name, reducerOf(v)]));
     if (this.req.resume) {
@@ -165,6 +167,7 @@ class RunContext {
       this.messages = r.messages;
       this.iterations = r.iterations;
       this.vars = { ...this.vars, ...(r.vars ?? {}) };
+      deferredPending = (r.deferred ?? []).filter((id) => this.g.node(id));
       const node = this.g.node(r.nodeId);
       if (!node) throw new Error("The paused step no longer exists in this workflow.");
       if (r.breakpoint === "before") {
@@ -211,8 +214,21 @@ class RunContext {
 
     const joins = this.joinTargets();
     const arrived = new Map<string, Set<string>>();
+    /** LangGraph defer: hold this step until no other step is runnable. */
+    const schedule = (nx: string) => {
+      const target = this.g.node(nx);
+      if (target && cfg<boolean>(target, "defer", false)) {
+        if (!deferredPending.includes(nx)) deferredPending.push(nx);
+      } else frontier.push(nx);
+    };
     let steps = 0;
-    while (frontier.length) {
+    while (frontier.length || deferredPending.length) {
+      if (!frontier.length) {
+        frontier = deferredPending.splice(0);
+        if (!this.req.depth) {
+          this.emit({ type: "log", level: "info", message: `Deferred steps run now, after everything else: ${frontier.map((id) => this.g.node(id)?.data.label ?? id).join(", ")}.` });
+        }
+      }
       if (signal.aborted) throw new Error("Run cancelled.");
       const limit = Math.min(MAX_STEPS * 4, Number(input?.data.config.recursionLimit) || MAX_STEPS);
       if (++steps > limit) throw new Error(`Stopped after ${limit} steps (Max steps per run) — the workflow may be looping forever.`);
@@ -252,9 +268,9 @@ class RunContext {
             arrived.set(nx, set);
             if ([...sources].every((s) => set.has(s))) {
               arrived.delete(nx);
-              frontier.push(nx);
+              schedule(nx);
             }
-          } else frontier.push(nx);
+          } else schedule(nx);
         }
       }
       if (interrupted?.interrupt) {
@@ -270,6 +286,7 @@ class RunContext {
             iterations: this.iterations,
             vars: this.vars,
             frontier,
+            ...(deferredPending.length ? { deferred: deferredPending } : {}),
             ...(interrupted.interrupt.breakpoint ? { breakpoint: interrupted.interrupt.breakpoint } : {}),
             ...(interrupted.agentPause && this.saver ? { agent: { checkpoint: serializeSaver(this.saver), threadId: interrupted.agentPause.threadId, count: interrupted.agentPause.count } } : {}),
           },

@@ -1343,7 +1343,9 @@ const ${base}Fanout = (state${T(": typeof State.State")}) => {
       policy.push(`cachePolicy: { ttl: ${ttl} }`);
       usesNodeCache = true;
     }
-    builder.push(`  .addNode(${str(id)}, ${fn}${policy.length ? `, { ${policy.join(", ")} }` : ""})`);
+    // LangGraph runs deferred nodes once nothing else is pending (map items use Send, which ignores it).
+    const mainPolicy = cfg<boolean>(n, "defer", false) ? [...policy, "defer: true"] : policy;
+    builder.push(`  .addNode(${str(id)}, ${fn}${mainPolicy.length ? `, { ${mainPolicy.join(", ")} }` : ""})`);
     if (n.type === "graph.map") {
       builder.push(
         `  .addNode(${str(id + "_item")}, ${fn}Item${T(" as unknown as GraphNode<typeof State>")}${policy.length ? `, { ${policy.join(", ")} }` : ""})`,
