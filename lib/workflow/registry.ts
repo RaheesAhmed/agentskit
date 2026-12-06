@@ -932,8 +932,8 @@ export const COMPONENTS: ComponentDef[] = [
     flowOut: OUT,
     fields: [
       { key: "name", label: "Step name", type: "text", required: true },
-      { key: "code", label: "Function body", type: "code", uploadable: true, help: "Has access to `state` (messages + your variables) and AIMessage. Return an object with the fields to update; declare any variable you write in the Variables panel." },
-      { key: "codePython", label: "Python body", type: "code", uploadable: true, help: "The same step in Python, used by the Python export. Has access to `state`, `config` and AIMessage. Return a dict of fields to update. Leave empty and the Python step becomes a pass-through.", placeholder: "return {}" },
+      { key: "code", label: "Function body", type: "code", uploadable: true, help: "Has access to `state` (messages + your variables), AIMessage, and `writer(event)` to stream a custom event to clients. Return an object with the fields to update; declare any variable you write in the Variables panel." },
+      { key: "codePython", label: "Python body", type: "code", uploadable: true, help: "The same step in Python, used by the Python export. Has access to `state`, AIMessage, and `writer` (auto-provided via get_stream_writer()) to emit a custom stream event. Return a dict of fields to update. Leave empty and the Python step becomes a pass-through.", placeholder: "return {}" },
     ],
     defaults: { name: "custom_step", code: "const last = state.messages.at(-1)?.text ?? \"\";\nconst words = last.split(/\\s+/).filter(Boolean).length;\n// Return the state fields to update — messages, or variables declared in the Variables panel.\nreturn { messages: [new AIMessage(`That message had ${words} words.`)] };", codePython: "" },
     availability: "export-only",
@@ -1167,7 +1167,7 @@ export const COMPONENTS: ComponentDef[] = [
         ],
       },
       { key: "template", label: "Response", type: "textarea", help: "Use {{param}} to insert arguments.", showIf: { key: "mode", equals: ["template"] } },
-      { key: "code", label: "Function body", type: "code", uploadable: true, help: "Receives `args`. Return a string or JSON-serialisable value.", showIf: { key: "mode", equals: ["code"] } },
+      { key: "code", label: "Function body", type: "code", uploadable: true, help: "Receives `args`; call `writer({...})` to stream progress to clients. Return a string or JSON-serialisable value.", showIf: { key: "mode", equals: ["code"] } },
     ],
     defaults: {
       name: "get_weather",

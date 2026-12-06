@@ -316,7 +316,10 @@ export function buildGraph(ctx: PyCtx, opts: GraphOptions): GraphResult {
         if (pyBody) {
           imports.from("langchain_core.messages", "AIMessage");
           if (/\bCommand\b/.test(pyBody)) imports.from("langgraph.types", "Command");
-          nodeFns.push(`# ${n.data.label}: custom code\nasync def ${fn}(state: State) -> dict:\n${indent(pyBody, 4)}`);
+          // writer({...}) streams a custom event to clients (stream mode "custom").
+          const prelude = /\bwriter\b/.test(pyBody) && !/get_stream_writer/.test(pyBody) ? "    writer = get_stream_writer()\n" : "";
+          if (/\bwriter\b/.test(pyBody) || /get_stream_writer/.test(pyBody)) imports.from("langgraph.config", "get_stream_writer");
+          nodeFns.push(`# ${n.data.label}: custom code\nasync def ${fn}(state: State) -> dict:\n${prelude}${indent(pyBody, 4)}`);
         } else {
           ctx.warnings.push(`${n.data.label}: add the Python body (or the step is a pass-through in Python exports).`);
           nodeFns.push(`# ${n.data.label}: no Python body — pass-through\nasync def ${fn}(state: State) -> dict:\n    return {}`);

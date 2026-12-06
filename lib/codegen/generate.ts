@@ -406,9 +406,11 @@ ${ctxLines.join("\n")}
     }
     switch (t.type) {
       case "tool.custom": {
+        const toolBody = cfg<string>(t, "code", "return null;");
+        if (cfg(t, "mode", "template") === "code" && /\bwriter\b/.test(toolBody)) tImports.add("@langchain/langgraph", "writer");
         const body =
           cfg(t, "mode", "template") === "code"
-            ? `async (args) => {\n${indent(cfg<string>(t, "code", "return null;"), 4)}\n  }`
+            ? `async (args) => {\n${indent(toolBody, 4)}\n  }`
             : `async (args) => ${argTemplate(cfg(t, "template", ""))}`;
         tLines.push(
           `// ${t.data.label}\nexport const ${name} = tool(\n  ${body},\n  {\n    name: ${str(tname)},\n    description: ${str(cfg(t, "description", ""))},\n    schema: ${indent(zodFor(cfg<ParamDef[]>(t, "params", [])), 4).trim()},\n  },\n);`,
@@ -1343,6 +1345,8 @@ const ${base}Fanout = (state${T(": typeof State.State")}) => {
         needsGraph.aiMessage = true;
         const body = cfg<string>(n, "code", "return {};");
         if (/\bCommand\b/.test(body)) gImports.add("@langchain/langgraph", "Command");
+        // writer({...}) streams a custom event to clients (stream mode "custom").
+        if (/\bwriter\b/.test(body)) gImports.add("@langchain/langgraph", "writer");
         nodeFns.push(`// ${n.data.label}: custom code\n${N(fn)} async (state) => {\n${indent(body, 2)}\n};`);
         break;
       }
