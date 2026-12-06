@@ -430,7 +430,7 @@ export const PACKAGE_VERSIONS: Record<string, string> = {
   "@langchain/textsplitters": "^1.0.2",
   "@langchain/classic": "^1.0.58",
   "pdf-parse": "^2.4.5",
-  deepagents: "^1.16.3",
+  deepagents: "^1.17.1",
   zod: "^4.6.7",
   pg: "^8.23.1",
   dotenv: "^16.6.1",

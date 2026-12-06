@@ -141,6 +141,10 @@ export function validateWorkflow(wf: Workflow): ValidationResult {
       const subject = toIdent(cfg<string>(node, "subject", ""), "");
       if (subject && !workflowVariables(wf).some((v) => v.name === subject)) add("error", `${label} checks “${subject}”, which isn't a variable in this workflow.`, node.id, "Declare it in the Variables panel or pick another value.");
     }
+    if (node.type === "middleware.modelRouter" && used.has(node.id)) {
+      const choices = ((node.data.config.choices as { key: string; value: string }[]) ?? []).filter((x) => x?.key && x?.value);
+      if (!choices.length) add("error", `${label}: add at least one route.`, node.id, "Each row maps a route name to a model, e.g. fast → openai:gpt-5.4-mini.");
+    }
     if (node.type === "tool.custom" && cfg(node, "mode") === "code") {
       add("info", `${label} uses custom code. It runs in exported code but not in the in-app test runner.`, node.id);
     }

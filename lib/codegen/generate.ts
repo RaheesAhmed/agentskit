@@ -759,6 +759,72 @@ export const ${name} = [
       case "middleware.anthropicCache":
         L("anthropicPromptCachingMiddleware");
         return "anthropicPromptCachingMiddleware()";
+      case "middleware.bedrockCache":
+        L("bedrockPromptCachingMiddleware");
+        return `bedrockPromptCachingMiddleware(${obj({ ttl: c.ttl || "5m", minMessagesToCache: num(c.minMessagesToCache) }) || "{}"})`;
+      case "middleware.toolError": {
+        L("toolErrorMiddleware");
+        const tools = ((c.tools as string[]) ?? []).filter(Boolean);
+        return `toolErrorMiddleware({\n  onError: (error, request) => \`Tool '\${request.toolCall.name}' failed with \${error instanceof Error ? error.name : "Error"}. Fix the input and retry.\`,${tools.length ? `\n  tools: ${JSON.stringify(tools)},` : ""}\n})`;
+      }
+      case "middleware.modelRefusal":
+        L("modelRefusalMiddleware");
+        return "modelRefusalMiddleware()";
+      case "middleware.summarization": {
+        L("summarizationMiddleware");
+        const model = modelOf(mw) ?? modelOf(owner);
+        if (model) needs.models = true;
+        return `summarizationMiddleware({\n  model: ${model ?? missingModel},\n  trigger: { tokens: ${num(c.triggerTokens) ?? 4000} },\n  keep: { messages: ${num(c.keepMessages) ?? 20} },\n})`;
+      }
+      case "middleware.providerToolSearch": {
+        L("providerToolSearchMiddleware");
+        const tools = ((c.tools as string[]) ?? []).filter(Boolean);
+        return `providerToolSearchMiddleware(${tools.length ? `{ searchableTools: ${JSON.stringify(tools)} }` : ""})`;
+      }
+      case "middleware.toolEmulator": {
+        L("toolEmulatorMiddleware");
+        const model = modelOf(mw);
+        if (model) needs.models = true;
+        const tools = ((c.tools as string[]) ?? []).filter(Boolean);
+        const parts = [tools.length ? `tools: ${JSON.stringify(tools)}` : "", model ? `model: ${model}` : ""].filter(Boolean);
+        return `toolEmulatorMiddleware(${parts.length ? `{ ${parts.join(", ")} }` : ""})`;
+      }
+      case "middleware.filesystem": {
+        deps.add("deepagents");
+        aImports.add("deepagents", "createFilesystemMiddleware");
+        if (cfg(mw, "backend", "state") === "disk") {
+          aImports.add("deepagents", "FilesystemBackend");
+          return `createFilesystemMiddleware({ backend: new FilesystemBackend({ rootDir: ${str(cfg(mw, "rootDir", "./workspace"))}, virtualMode: true }) })`;
+        }
+        return "createFilesystemMiddleware()";
+      }
+      case "middleware.fileSearch":
+        warnings.push(`${mw.data.label}: file search middleware is available in Python exports only.`);
+        return null;
+      case "middleware.shell":
+        warnings.push(`${mw.data.label}: shell middleware is available in Python exports only.`);
+        return null;
+      case "middleware.rubric":
+        warnings.push(`${mw.data.label}: rubric grading is available in Python exports only.`);
+        return null;
+      case "middleware.modelRouter": {
+        L("modelRouterMiddleware");
+        deps.add("@langchain/typesafe");
+        env.set("TYPESAFE_API_KEY", "TypeSafe API key (model router)");
+        aImports.add("@langchain/typesafe", "TypeSafeClassifier");
+        const choices = ((c.choices as { key: string; value: string }[]) ?? []).filter((x) => x.key && x.value);
+        const entries = choices.map((x) => `${JSON.stringify(x.key)}: { model: ${str(x.value)}, criteria: ${str(`Tasks that suit the ${x.key} route.`)} }`);
+        return `modelRouterMiddleware({\n  choices: { ${entries.join(", ")} },\n  instructions: ${str(cfg(mw, "instructions", ""))},\n  classifier: new TypeSafeClassifier(),\n})`;
+      }
+      case "middleware.autoMode": {
+        L("autoModeMiddleware");
+        deps.add("@langchain/typesafe");
+        env.set("TYPESAFE_API_KEY", "TypeSafe API key (risky tool guard)");
+        aImports.add("@langchain/typesafe", "TypeSafeClassifier");
+        const tools = ((c.tools as string[]) ?? []).filter(Boolean);
+        const extra = cfg(mw, "instructions") ? `\n  instructions: ${str(cfg(mw, "instructions"))},` : "";
+        return `autoModeMiddleware({\n  tools: ${JSON.stringify(tools)},\n  classifier: new TypeSafeClassifier(),${extra}\n})`;
+      }
       case "middleware.custom": {
         L("createMiddleware");
         const hook = (key: string) => {
@@ -2014,7 +2080,7 @@ export async function loadDocuments({ files = [], urls = [] }${T(": { files?: st
         ...(checkpointer ? { history: ts ? "tsx src/time-travel.ts" : "node src/time-travel.js" } : {}),
         ...(ts ? { typecheck: "tsc --noEmit" } : {}),
       },
-      engines: { node: ">=20" },
+      engines: { node: ">=22" },
       dependencies,
       devDependencies,
     },
@@ -2041,7 +2107,7 @@ export async function loadDocuments({ files = [], urls = [] }${T(": { files?: st
   );
   const envVars = [...env.entries()].map(([name, description]) => ({ name, description }));
   const envExample = `# Copy to .env and fill in. Never commit real keys.\n${envVars.map((e) => `# ${e.description}\n${e.name}=`).join("\n")}\n${checkpointer ? "\n# Optional: continue a specific conversation thread\n# THREAD_ID=default\n" : ""}${nodes.some((n) => n.type === "tool.composio") ? "\n# Optional: whose connected apps Composio uses (your signed-in user's ID)\n# COMPOSIO_USER_ID=default\n" : ""}\n# API server (npm run serve)\n# API_KEY=choose-a-long-random-secret\n# PORT=8000\n# CORS_ORIGIN=https://your-app.example.com\n\n# Optional: LangSmith tracing — every model call, tool call and token, per run\n# LANGSMITH_TRACING=true\n# LANGSMITH_API_KEY=\n# LANGSMITH_PROJECT=${toIdent(project.name, "agent").replace(/_/g, "-")}\n`;
-  const langgraphJson = JSON.stringify({ node_version: "20", dependencies: ["."], graphs: { agent: `./src/graph.${ext}:graph` }, env: ".env" }, null, 2);
+  const langgraphJson = JSON.stringify({ node_version: "22", dependencies: ["."], graphs: { agent: `./src/graph.${ext}:graph` }, env: ".env" }, null, 2);
 
   // ── deployment extras: Vercel, graph diagram, tests, time travel
   const vercelEntry = `// Vercel serverless entry: every request is handled by the Hono app in src/server.${ext}.
@@ -2266,7 +2332,7 @@ Built with [LangChain.js](https://docs.langchain.com/oss/javascript/langchain/ov
 
 ## Setup
 
-Requires Node.js 20 or newer.
+Requires Node.js 22 or newer.
 
 \`\`\`bash
 npm install

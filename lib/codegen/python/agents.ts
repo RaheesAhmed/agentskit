@@ -164,6 +164,92 @@ export function buildAgents(ctx: PyCtx, memory: { checkpointer: boolean; store: 
         addDep(ctx, "langchain-anthropic");
         imports.from("langchain_anthropic.middleware", "AnthropicPromptCachingMiddleware");
         return "AnthropicPromptCachingMiddleware()";
+      case "middleware.bedrockCache":
+        ctx.warnings.push(`${mw.data.label}: Bedrock prompt caching is available in JavaScript exports only.`);
+        return null;
+      case "middleware.toolError": {
+        imports.from("langchain.agents.middleware", "ToolErrorMiddleware");
+        const tools = ((c.tools as string[]) ?? []).filter(Boolean);
+        const handler = `lambda exc, request: f"\`{request.tool_call['name']}\` failed with {type(exc).__name__}. Fix the input and retry."`;
+        return `ToolErrorMiddleware(on_error=${handler}${tools.length ? `, tools=${pylit(tools)}` : ""})`;
+      }
+      case "middleware.modelRefusal":
+        imports.from("langchain.agents.middleware", "ModelRefusalMiddleware");
+        return "ModelRefusalMiddleware()";
+      case "middleware.summarization": {
+        imports.from("langchain.agents.middleware", "SummarizationMiddleware");
+        const model = modelOf(ctx, mw) ?? modelOf(ctx, owner);
+        if (!model) ctx.warnings.push(`${mw.data.label}: connect a model for writing summaries.`);
+        noteModels();
+        return `SummarizationMiddleware(model=${model ?? '"openai:gpt-5.4-mini"'}, trigger=("tokens", ${n(c.triggerTokens) ?? 4000}), keep=("messages", ${n(c.keepMessages) ?? 20}))`;
+      }
+      case "middleware.providerToolSearch": {
+        imports.from("langchain.agents.middleware", "ProviderToolSearchMiddleware");
+        const tools = ((c.tools as string[]) ?? []).filter(Boolean);
+        return `ProviderToolSearchMiddleware(${tools.length ? `searchable_tools=${pylit(tools)}` : ""})`;
+      }
+      case "middleware.toolEmulator": {
+        imports.from("langchain.agents.middleware", "LLMToolEmulator");
+        const model = modelOf(ctx, mw);
+        if (model) noteModels();
+        const tools = ((c.tools as string[]) ?? []).filter(Boolean);
+        const opts = [tools.length ? `tools=${pylit(tools)}` : "", model ? `model=${model}` : ""].filter(Boolean);
+        return `LLMToolEmulator(${opts.join(", ")})`;
+      }
+      case "middleware.filesystem": {
+        addDep(ctx, "deepagents", ">=0.7.45");
+        imports.from("deepagents.middleware.filesystem", "FilesystemMiddleware");
+        if (cfg(mw, "backend", "state") === "disk") {
+          imports.from("deepagents.backends", "FilesystemBackend");
+          return `FilesystemMiddleware(backend=FilesystemBackend(root_dir=${py(cfg(mw, "rootDir", "./workspace"))}, virtual_mode=True))`;
+        }
+        return "FilesystemMiddleware()";
+      }
+      case "middleware.fileSearch": {
+        imports.from("langchain.agents.middleware", "FilesystemFileSearchMiddleware");
+        const opts = [`root_path=${py(cfg(mw, "rootPath", "./workspace"))}`, `use_ripgrep=${c.useRipgrep ? "True" : "False"}`];
+        if (n(c.maxFileSizeMb) !== undefined) opts.push(`max_file_size_mb=${n(c.maxFileSizeMb)}`);
+        return `FilesystemFileSearchMiddleware(${opts.join(", ")})`;
+      }
+      case "middleware.shell": {
+        imports.from("langchain.agents.middleware", "ShellToolMiddleware");
+        imports.from("langchain.agents.middleware", "HostExecutionPolicy");
+        ctx.warnings.push(`${mw.data.label}: the shell runs commands on the machine that runs the agent. Only use it in a container or VM you trust.`);
+        const opts = [
+          cfg(mw, "workspaceRoot") ? `workspace_root=${py(cfg(mw, "workspaceRoot"))}` : "",
+          ((c.startupCommands as string[]) ?? []).filter(Boolean).length ? `startup_commands=${pylit(((c.startupCommands as string[]) ?? []).filter(Boolean))}` : "",
+          "execution_policy=HostExecutionPolicy()",
+        ].filter(Boolean);
+        return `ShellToolMiddleware(${opts.join(", ")})`;
+      }
+      case "middleware.rubric": {
+        addDep(ctx, "deepagents", ">=0.7.45");
+        imports.from("deepagents", "RubricMiddleware");
+        const grader = modelOf(ctx, mw);
+        if (!grader) ctx.warnings.push(`${mw.data.label}: connect a model to grade the answers.`);
+        noteModels();
+        return `RubricMiddleware(model=${grader ?? '"openai:gpt-5.4-mini"'}, max_iterations=${n(c.maxIterations) ?? 3})`;
+      }
+      case "middleware.modelRouter": {
+        addDep(ctx, "langchain-typesafe", ">=0.1.0");
+        ctx.env.set("TYPESAFE_API_KEY", "TypeSafe API key (model router)");
+        imports.from("langchain.agents.middleware", "ModelChoice");
+        imports.from("langchain.agents.middleware", "ModelRouterMiddleware");
+        imports.from("langchain_typesafe", "TypeSafeClassifier");
+        const choices = ((c.choices as { key: string; value: string }[]) ?? []).filter((x) => x.key && x.value);
+        const entries = choices.map((x) => `${py(x.key)}: ModelChoice(model=${py(x.value)}, criteria=${py(`Tasks that suit the ${x.key} route.`)})`);
+        return `ModelRouterMiddleware(classifier=TypeSafeClassifier(), choices={${entries.join(", ")}}, instructions=${py(cfg(mw, "instructions", ""))})`;
+      }
+      case "middleware.autoMode": {
+        addDep(ctx, "langchain-typesafe", ">=0.1.0");
+        ctx.env.set("TYPESAFE_API_KEY", "TypeSafe API key (risky tool guard)");
+        imports.from("langchain.agents.middleware", "AutoModeMiddleware");
+        imports.from("langchain_typesafe", "TypeSafeClassifier");
+        const tools = ((c.tools as string[]) ?? []).filter(Boolean);
+        const opts = [`tools=${pylit(tools)}`, "classifier=TypeSafeClassifier()"];
+        if (cfg(mw, "instructions")) opts.push(`instructions=${py(cfg(mw, "instructions"))}`);
+        return `AutoModeMiddleware(${opts.join(", ")})`;
+      }
       case "middleware.custom":
         ctx.warnings.push(`${mw.data.label}: custom middleware is JavaScript; add the Python equivalent by hand.`);
         lines.push(`# ${mw.data.label}: custom middleware was not translated from JavaScript.`);
@@ -254,7 +340,7 @@ export function buildAgents(ctx: PyCtx, memory: { checkpointer: boolean; store: 
     noteRefs(refs);
     const varName = ctx.v(a, "_agent");
     if (a.type === "agent.deep") {
-      addDep(ctx, "deepagents");
+      addDep(ctx, "deepagents", ">=0.7.45");
       deepUsed = true;
       const backendKind = cfg(a, "backend", "state");
       const onDisk = backendKind === "disk" || backendKind === "shell";

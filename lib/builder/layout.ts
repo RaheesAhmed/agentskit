@@ -1,24 +1,33 @@
 import { getComponent } from "../workflow/registry";
 import type { AkEdge, AkNode } from "./store";
 
-const COL = 360;
-const ROW = 230;
-const NODE_W = 270;
-const RES_GAP = 290;
+const COL = 460;
+const ROW_GAP = 90;
+const RES_GAP_X = 280;
+const RES_GAP_Y = 110;
+const FLOW_BOTTOM_GAP = 170;
 
 /**
- * Auto-arranges a workflow: flow nodes in columns by their longest path from
- * the input, resources (models, tools, memory…) in rows beneath the node they
- * feed.
+ * Auto-arranges a workflow: steps in columns by their longest path from the
+ * input, ordered by the average position of their neighbours to keep crossings
+ * down, and resources (models, tools, memory…) in lanes beneath the step that
+ * uses them.
  */
 export function autoLayout(nodes: AkNode[], edges: AkEdge[]): Record<string, { x: number; y: number }> {
+  const def = (n: AkNode) => getComponent(n.data.kind);
   const isFlow = (n: AkNode) => {
-    const d = getComponent(n.data.kind);
+    const d = def(n);
     return !!(d && (d.flowIn || d.flowOut || d.branchesFrom));
   };
   const flow = nodes.filter(isFlow);
   const flowIds = new Set(flow.map((n) => n.id));
   const flowEdges = edges.filter((e) => e.sourceHandle !== "provides" && flowIds.has(e.source) && flowIds.has(e.target));
+  const size = (n: AkNode) => {
+    if (!flowIds.has(n.id)) return { w: 220, h: 88 };
+    const slots = def(n)?.slots?.length ?? 0;
+    const w = slots >= 6 ? 380 : slots === 5 ? 320 : 260;
+    return { w, h: 140 + Math.max(0, Math.ceil((slots - 3) / 3)) * 30 };
+  };
 
   // Longest-path ranking, ignoring back edges (loops).
   const rank = new Map<string, number>();
@@ -34,69 +43,104 @@ export function autoLayout(nodes: AkNode[], edges: AkEdge[]): Record<string, { x
   starts.forEach((s) => visit(s.id, 0, new Set()));
   flow.forEach((n) => !rank.has(n.id) && rank.set(n.id, 0));
 
-  // Outputs go in the last column.
   const maxRank = Math.max(0, ...rank.values());
   flow.filter((n) => n.data.kind === "logic.output").forEach((n) => rank.set(n.id, Math.max(rank.get(n.id)!, maxRank)));
 
   const columns = new Map<number, AkNode[]>();
-  for (const n of flow) {
-    const r = rank.get(n.id)!;
-    columns.set(r, [...(columns.get(r) ?? []), n]);
+  for (const n of flow) columns.set(rank.get(n.id)!, [...(columns.get(rank.get(n.id)!) ?? []), n]);
+
+  const preds = new Map<string, string[]>();
+  const succs = new Map<string, string[]>();
+  for (const e of flowEdges) {
+    preds.set(e.target, [...(preds.get(e.target) ?? []), e.source]);
+    succs.set(e.source, [...(succs.get(e.source) ?? []), e.target]);
   }
-  const pos: Record<string, { x: number; y: number }> = {};
-  for (const [r, list] of columns) {
+
+  // Order rows in each column by neighbour positions (barycentre passes).
+  const centre = new Map<string, number>();
+  for (const [, list] of columns) {
     list.sort((a, b) => a.position.y - b.position.y);
-    const total = (list.length - 1) * ROW;
-    list.forEach((n, i) => (pos[n.id] = { x: r * COL, y: i * ROW - total / 2 }));
+    list.forEach((n, i) => centre.set(n.id, i));
   }
-
-  // Resources: place under their first consumer, one row per depth.
-  const resources = nodes.filter((n) => !isFlow(n));
-  const depth = new Map<string, number>();
-  const anchor = new Map<string, string>();
-  const resolve = (id: string, seen = new Set<string>()): number => {
-    if (flowIds.has(id)) return 0;
-    if (depth.has(id)) return depth.get(id)!;
-    if (seen.has(id)) return 1;
-    seen.add(id);
-    const consumers = edges.filter((e) => e.source === id && e.sourceHandle === "provides").map((e) => e.target);
-    if (!consumers.length) {
-      depth.set(id, 1);
-      return 1;
+  const ranks = [...columns.keys()].sort((a, b) => a - b);
+  for (let pass = 0; pass < 3; pass++) {
+    const order = pass % 2 === 0 ? ranks : [...ranks].reverse();
+    for (const r of order) {
+      const list = columns.get(r)!;
+      const ref = pass % 2 === 0 ? preds : succs;
+      list.sort((a, b) => {
+        const avg = (n: AkNode) => {
+          const ns = ref.get(n.id) ?? [];
+          const values = ns.map((id) => centre.get(id)).filter((x): x is number => x !== undefined);
+          return values.length ? values.reduce((x, y) => x + y, 0) / values.length : centre.get(n.id) ?? 0;
+        };
+        return avg(a) - avg(b);
+      });
+      list.forEach((n, i) => centre.set(n.id, i));
     }
-    const d = Math.min(...consumers.map((c) => resolve(c, seen))) + 1;
-    depth.set(id, d);
-    anchor.set(id, consumers[0]);
-    return d;
-  };
-  resources.forEach((n) => resolve(n.id));
-
-  const maxFlowY = Math.max(0, ...Object.values(pos).map((p) => p.y));
-  const rows = new Map<number, AkNode[]>();
-  for (const n of resources) {
-    const d = depth.get(n.id) ?? 1;
-    rows.set(d, [...(rows.get(d) ?? []), n]);
   }
-  for (const d of [...rows.keys()].sort((a, b) => a - b)) {
-    const list = rows.get(d)!;
-    const y = maxFlowY + 120 + d * (ROW + 40);
-    // Group by anchor, centre each group under it.
-    const groups = new Map<string, AkNode[]>();
+
+  // Place each column top-down, then centre it on the tallest column.
+  const pos: Record<string, { x: number; y: number }> = {};
+  let tallest = 0;
+  const heights = new Map<number, number>();
+  for (const [r, list] of columns) {
+    const h = list.reduce((sum, n) => sum + size(n).h, 0) + Math.max(0, list.length - 1) * ROW_GAP;
+    heights.set(r, h);
+    tallest = Math.max(tallest, h);
+  }
+  for (const [r, list] of columns) {
+    let y = (tallest - heights.get(r)!) / 2;
     for (const n of list) {
-      const a = anchor.get(n.id) ?? "_";
-      groups.set(a, [...(groups.get(a) ?? []), n]);
+      pos[n.id] = { x: r * COL, y };
+      y += size(n).h + ROW_GAP;
     }
-    const placed: { id: string; x: number }[] = [];
-    for (const [a, group] of groups) {
-      const ax = pos[a]?.x ?? 0;
-      group.forEach((n, i) => placed.push({ id: n.id, x: ax + (i - (group.length - 1) / 2) * RES_GAP }));
-    }
-    placed.sort((p, q) => p.x - q.x);
-    for (let i = 1; i < placed.length; i++) {
-      if (placed[i].x - placed[i - 1].x < RES_GAP) placed[i].x = placed[i - 1].x + RES_GAP;
-    }
-    placed.forEach((p) => (pos[p.id] = { x: p.x, y }));
   }
-  void NODE_W;
+
+  // Resources: depth below their consumer, one lane per depth.
+  const resources = nodes.filter((n) => !isFlow(n));
+  if (resources.length) {
+    const depth = new Map<string, number>();
+    const anchor = new Map<string, string>();
+    const resolve = (id: string, seen = new Set<string>()): number => {
+      if (flowIds.has(id)) return 0;
+      if (depth.has(id)) return depth.get(id)!;
+      if (seen.has(id)) return 1;
+      seen.add(id);
+      const consumers = edges.filter((e) => e.source === id && e.sourceHandle === "provides").map((e) => e.target);
+      if (!consumers.length) {
+        depth.set(id, 1);
+        return 1;
+      }
+      const d = Math.min(...consumers.map((c) => resolve(c, seen))) + 1;
+      depth.set(id, d);
+      const flowConsumer = consumers.find((c) => flowIds.has(c));
+      if (flowConsumer) anchor.set(id, flowConsumer);
+      return d;
+    };
+    resources.forEach((n) => resolve(n.id));
+
+    const flowBottom = Math.max(0, ...Object.entries(pos).filter(([id]) => flowIds.has(id)).map(([id, p]) => p.y + size(nodes.find((n) => n.id === id)!).h));
+    const lanes = new Map<number, AkNode[]>();
+    for (const n of resources) lanes.set(depth.get(n.id) ?? 1, [...(lanes.get(depth.get(n.id) ?? 1) ?? []), n]);
+
+    let laneTop = flowBottom + FLOW_BOTTOM_GAP;
+    for (const d of [...lanes.keys()].sort((a, b) => a - b)) {
+      const list = lanes.get(d)!.sort((a, b) => (pos[anchor.get(a.id) ?? ""]?.x ?? 0) - (pos[anchor.get(b.id) ?? ""]?.x ?? 0));
+      let cursor = -Infinity;
+      let maxH = 0;
+      for (const n of list) {
+        const { w, h } = size(n);
+        const a = anchor.get(n.id);
+        const desired = a && pos[a] ? pos[a].x + Math.max(0, (size(nodes.find((x) => x.id === a)!).w - w) / 2) : cursor === -Infinity ? 0 : cursor;
+        const x = Math.max(desired, cursor === -Infinity ? -Infinity : cursor);
+        pos[n.id] = { x: Number.isFinite(x) ? x : 0, y: laneTop };
+        cursor = pos[n.id].x + w + RES_GAP_X;
+        maxH = Math.max(maxH, h);
+      }
+      laneTop += maxH + RES_GAP_Y;
+    }
+  }
+
   return pos;
 }
