@@ -111,18 +111,27 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
   const tier = useBuilder((s) => s.zoomTier);
   const far = tier === 0;
   const mid = tier <= 1;
-  // Hover peek: details without clicking, after a short dwell.
+  // Hover peek: details without clicking, after a short dwell (instant in explain mode).
+  const explain = useBuilder((s) => s.explain);
   const [peek, setPeek] = useState(false);
+  const [hover, setHover] = useState(false);
   const peekTimer = useRef<number | null>(null);
   const hoverIn = () => {
+    setHover(true);
     if (peekTimer.current) window.clearTimeout(peekTimer.current);
+    if (useBuilder.getState().explain) {
+      setPeek(true);
+      return;
+    }
     peekTimer.current = window.setTimeout(() => setPeek(true), 280);
   };
   const hoverOut = () => {
+    setHover(false);
     if (peekTimer.current) window.clearTimeout(peekTimer.current);
     peekTimer.current = null;
     setPeek(false);
   };
+  const showPeek = peek || (explain && hover);
   // While a connection is being dragged, work out whether it could land here.
   const dragFrom = useConnection((c) => (c.inProgress && c.fromHandle ? `${c.fromHandle.nodeId}|${c.fromHandle.id ?? ""}|${c.fromHandle.type}` : ""));
   let drop: { targetHandle: string | null; sourceHandle: string | null } | null = null;
@@ -197,6 +206,7 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
                   ? "w-[320px]"
                   : "w-[260px]",
         dropDimmed && "opacity-40",
+        explain && "cursor-help",
       )}
       style={{ ["--node-color" as string]: color }}
       onMouseEnter={hoverIn}
@@ -347,18 +357,41 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
         </div>
       )}
 
-      {peek && (
+      {showPeek && (
         <div className={cn("pointer-events-none absolute top-0 z-50 w-[252px] rounded-xl border border-line bg-panel p-3 shadow-pop", far ? "left-full ml-3" : "left-full ml-4")}>
-          <div className="flex items-baseline gap-1.5">
-            <span className="truncate text-[11.5px] font-semibold">{data.label}</span>
-            <span className="shrink-0 text-[10.5px] font-medium text-faint">· {def.label}</span>
-          </div>
-          <p className="mt-1 line-clamp-3 text-[11px] leading-snug text-muted">{def.usage ?? def.description}</p>
-          {text && <p className="mt-1.5 line-clamp-2 rounded-md bg-subtle px-2 py-1 font-mono text-[10.5px] leading-snug text-muted">{text}</p>}
-          {run && (
-            <p className={cn("mt-1.5 line-clamp-2 text-[11px] leading-snug", run.status === "error" ? "text-err" : "text-faint")}>
-              {run.status === "running" ? (run.live ? `…${run.live.slice(-120)}` : "Running…") : (run.error ?? run.output ?? run.detail ?? run.status)}
-            </p>
+          {explain && hover ? (
+            <>
+              <div className="flex items-baseline gap-1.5">
+                <span className="truncate text-[11.5px] font-semibold">{data.label}</span>
+                <span className="shrink-0 text-[10.5px] font-medium text-faint">· {cat.label}</span>
+              </div>
+              <p className="mt-1 text-[11px] leading-snug text-muted">{def.usage ?? def.description}</p>
+              <p className="mt-1.5 text-[10.5px] leading-snug text-faint">
+                {def.flowIn ? "Takes the incoming flow" : "Starts the flow"}
+                {outs.length ? ` · ${outs.length} next-step port${outs.length === 1 ? "" : "s"}` : ""}
+                {def.provides ? ` · supplies a ${def.provides}` : ""}
+                {slots.length ? ` · ${slots.length} setting slot${slots.length === 1 ? "" : "s"}` : ""}
+              </p>
+              {run && (
+                <p className={cn("mt-1.5 line-clamp-2 text-[11px] leading-snug", run.status === "error" ? "text-err" : "text-faint")}>
+                  Last run: {run.status === "running" ? "running…" : (run.error ?? run.output ?? run.detail ?? run.status)}
+                </p>
+              )}
+            </>
+          ) : (
+            <>
+              <div className="flex items-baseline gap-1.5">
+                <span className="truncate text-[11.5px] font-semibold">{data.label}</span>
+                <span className="shrink-0 text-[10.5px] font-medium text-faint">· {def.label}</span>
+              </div>
+              <p className="mt-1 line-clamp-3 text-[11px] leading-snug text-muted">{def.usage ?? def.description}</p>
+              {text && <p className="mt-1.5 line-clamp-2 rounded-md bg-subtle px-2 py-1 font-mono text-[10.5px] leading-snug text-muted">{text}</p>}
+              {run && (
+                <p className={cn("mt-1.5 line-clamp-2 text-[11px] leading-snug", run.status === "error" ? "text-err" : "text-faint")}>
+                  {run.status === "running" ? (run.live ? `…${run.live.slice(-120)}` : "Running…") : (run.error ?? run.output ?? run.detail ?? run.status)}
+                </p>
+              )}
+            </>
           )}
         </div>
       )}

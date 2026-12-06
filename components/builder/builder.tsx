@@ -107,6 +107,23 @@ function BuilderInner({ project }: { project: Project }) {
     setZoomTier(zoom < 0.6 ? 0 : zoom < 0.82 ? 1 : 2);
   }, [zoom, setZoomTier]);
 
+  // Explain mode: hold Alt and hovering any step explains it in plain language.
+  const explain = useBuilder((s) => s.explain);
+  const setExplain = useBuilder((s) => s.setExplain);
+  useEffect(() => {
+    const down = (e: KeyboardEvent) => e.key === "Alt" && setExplain(true);
+    const up = (e: KeyboardEvent) => e.key === "Alt" && setExplain(false);
+    const reset = () => setExplain(false);
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    window.addEventListener("blur", reset);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", reset);
+    };
+  }, [setExplain]);
+
   const load = useBuilder((s) => s.load);
   const nodes = useBuilder((s) => s.nodes);
   const edges = useBuilder((s) => s.edges);
@@ -483,6 +500,11 @@ function BuilderInner({ project }: { project: Project }) {
             </ReactFlow>
             <CanvasControls zoom={zoom} onArrange={arrange} onAdd={(x, y) => openPickerAt(x, y)} />
             <TraceScrubber />
+            {explain && (
+              <div className="pointer-events-none absolute left-1/2 top-3 z-10 -translate-x-1/2 rounded-full border border-line bg-panel/95 px-3 py-1 text-[11px] font-medium text-muted shadow-soft backdrop-blur">
+                Explain mode · hover a step
+              </div>
+            )}
             {nodes.filter((n) => n.selected && n.data.kind !== "logic.input" && n.data.kind !== "logic.output").length >= 2 && (
               <div className="absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded-xl border border-line bg-panel/95 p-1 shadow-pop backdrop-blur">
                 <Button variant="outline" size="sm" onClick={groupSelection} title="Group selection as subgraph (⌘G)">
@@ -538,6 +560,7 @@ function BuilderInner({ project }: { project: Project }) {
             ["Duplicate", "⌘D"],
             ["Copy / Paste", "⌘C / ⌘V"],
             ["Group as subgraph", "⌘G"],
+            ["Explain a step", "Alt + hover"],
             ["Select all", "⌘A"],
             ["Box select", "Shift + drag"],
             ["Multi-select", "⌘ + click"],

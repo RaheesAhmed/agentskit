@@ -131,6 +131,9 @@ interface BuilderState {
   /** Canvas detail level (semantic zoom): 0 chips, 1 focused, 2 full */
   zoomTier: 0 | 1 | 2;
   setZoomTier: (t: 0 | 1 | 2) => void;
+  /** Alt held: hovering a step explains it in plain language */
+  explain: boolean;
+  setExplain: (v: boolean) => void;
 
   load: (projectId: string, name: string, wf: Workflow) => void;
   setName: (name: string) => void;
@@ -273,6 +276,10 @@ export const useBuilder = create<BuilderState>((set, get) => ({
   zoomTier: 2,
   setZoomTier: (t) => {
     if (get().zoomTier !== t) set({ zoomTier: t });
+  },
+  explain: false,
+  setExplain: (v) => {
+    if (get().explain !== v) set({ explain: v });
   },
   checkpoints: {},
   pendingReplay: null,
