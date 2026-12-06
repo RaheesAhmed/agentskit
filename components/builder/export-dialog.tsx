@@ -25,7 +25,8 @@ function FileIcon({ f }: { f: GeneratedFile }) {
 export function ExportDialog({ project, onClose }: { project: Project; onClose: () => void }) {
   const [language, setLanguage] = useState<ExportLanguage>(() => {
     try {
-      return (localStorage.getItem("agentskit:export-language") as ExportLanguage) || "ts";
+      const saved = localStorage.getItem("agentskit:export-language");
+      return saved === "js" || saved === "py" || saved === "ts" ? saved : "ts";
     } catch {
       return "ts";
     }
@@ -39,7 +40,7 @@ export function ExportDialog({ project, onClose }: { project: Project; onClose: 
   const gen = useMemo(() => generateProject(project, { language, uploads: uploads ?? {}, resolveProject: getProject }), [project, language, uploads]);
   const chooseLanguage = (l: ExportLanguage) => {
     setLanguage(l);
-    setActive((a) => (a.startsWith("src/") ? a.replace(/\.(ts|js)$/, `.${l}`) : a));
+    setActive("setup");
     try {
       localStorage.setItem("agentskit:export-language", l);
     } catch {}
@@ -49,6 +50,7 @@ export function ExportDialog({ project, onClose }: { project: Project; onClose: 
   const [copied, setCopied] = useState(false);
   const file = gen.files.find((f) => f.path === active);
   const folder = toIdent(project.name, "agent").replace(/_/g, "-");
+  const languageLabel = language === "ts" ? "TypeScript" : language === "js" ? "JavaScript" : "Python";
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -70,7 +72,7 @@ export function ExportDialog({ project, onClose }: { project: Project; onClose: 
     for (const f of gen.files) entries[`${folder}/${f.path}`] = strToU8(f.content);
     const zipped = zipSync(entries, { level: 6 });
     downloadBlob(new Blob([zipped as BlobPart], { type: "application/zip" }), `${folder}.zip`);
-    record(`Downloaded ${language === "ts" ? "TypeScript" : "JavaScript"} project (${gen.files.length} files)`);
+    record(`Downloaded ${languageLabel} project (${gen.files.length} files)`);
     toast("Project bundle downloaded", { description: `${folder}.zip` });
   };
 
@@ -82,16 +84,20 @@ export function ExportDialog({ project, onClose }: { project: Project; onClose: 
   const tree = groupFiles(gen.files);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-6" role="dialog" aria-modal="true" aria-label="Export Node.js code">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-6" role="dialog" aria-modal="true" aria-label="Export code">
       <div className="absolute inset-0 bg-black/50 backdrop-blur-[2px]" onClick={onClose} />
       <div className="animate-in relative flex h-full max-h-[860px] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-pop">
         <header className="flex items-center gap-3 border-b border-line px-5 py-3.5">
           <div className="min-w-0 flex-1">
-            <h2 className="text-[15px] font-semibold">Export Node.js code</h2>
-            <p className="text-[12.5px] text-muted">LangChain.js + LangGraph.js project · {gen.files.length} files · {language === "ts" ? "TypeScript (tsx)" : "JavaScript ES modules"}</p>
+            <h2 className="text-[15px] font-semibold">Export code</h2>
+            <p className="text-[12.5px] text-muted">
+              {language === "py"
+                ? `LangChain + LangGraph (Python) · FastAPI · uv project · ${gen.files.length} files`
+                : `LangChain.js + LangGraph.js project · ${gen.files.length} files · ${language === "ts" ? "TypeScript (tsx)" : "JavaScript ES modules"}`}
+            </p>
           </div>
           <div className="inline-flex rounded-lg border border-line bg-subtle p-0.5" role="radiogroup" aria-label="Language">
-            {(["ts", "js"] as const).map((l) => (
+            {(["ts", "js", "py"] as const).map((l) => (
               <button
                 key={l}
                 role="radio"
@@ -99,7 +105,7 @@ export function ExportDialog({ project, onClose }: { project: Project; onClose: 
                 onClick={() => chooseLanguage(l)}
                 className={cn("rounded-md px-2.5 py-1 text-[12.5px] font-medium", language === l ? "bg-panel text-fg shadow-sm" : "text-muted hover:text-fg")}
               >
-                {l === "ts" ? "TypeScript" : "JavaScript"}
+                {l === "ts" ? "TypeScript" : l === "js" ? "JavaScript" : "Python"}
               </button>
             ))}
           </div>
@@ -165,7 +171,7 @@ export function ExportDialog({ project, onClose }: { project: Project; onClose: 
                 </div>
               </>
             ) : (
-              <SetupPane gen={gen} folder={folder} onCopy={copy} onOpen={setActive} />
+              <SetupPane gen={gen} folder={folder} language={language} onCopy={copy} onOpen={setActive} />
             )}
           </div>
         </div>
@@ -174,23 +180,50 @@ export function ExportDialog({ project, onClose }: { project: Project; onClose: 
   );
 }
 
-function SetupPane({ gen, folder, onCopy, onOpen }: { gen: ReturnType<typeof generateProject>; folder: string; onCopy: (t: string) => void; onOpen: (p: string) => void }) {
-  const install = `npm install ${Object.entries(gen.dependencies)
-    .map(([k, v]) => (v === "latest" ? k : `${k}@${v}`))
-    .join(" ")}`;
-  const steps = [
-    { title: "Download and unzip the project", code: `unzip ${folder}.zip && cd ${folder}` },
-    { title: "Install dependencies", code: "npm install" },
-    { title: "Add your keys", code: "cp .env.example .env" },
-    { title: "Run the agent", code: 'npm start -- "your question here"' },
-  ];
+function SetupPane({
+  gen,
+  folder,
+  language,
+  onCopy,
+  onOpen,
+}: {
+  gen: ReturnType<typeof generateProject>;
+  folder: string;
+  language: ExportLanguage;
+  onCopy: (t: string) => void;
+  onOpen: (p: string) => void;
+}) {
+  const isPy = language === "py";
+  const spec = ([k, v]: [string, string]) => (v === "latest" ? k : isPy ? `"${k}${v}"` : `${k}@${v}`);
+  const install = isPy
+    ? `uv add ${Object.entries(gen.dependencies).map(spec).join(" ")}`
+    : `npm install ${Object.entries(gen.dependencies).map(spec).join(" ")}`;
+  const installDev = isPy
+    ? `uv add --dev ${Object.entries(gen.devDependencies).map(spec).join(" ")}`
+    : `npm install -D ${Object.entries(gen.devDependencies).map(spec).join(" ")}`;
+  const steps = isPy
+    ? [
+        { title: "Download and unzip the project", code: `unzip ${folder}.zip && cd ${folder}` },
+        { title: "Create the environment and install dependencies", code: "uv sync" },
+        { title: "Add your keys", code: "cp .env.example .env" },
+        { title: "Run the agent", code: 'uv run python -m src.index "your question here"' },
+        { title: "Start the HTTP API", code: "uv run uvicorn src.server:app --reload --port 8000" },
+      ]
+    : [
+        { title: "Download and unzip the project", code: `unzip ${folder}.zip && cd ${folder}` },
+        { title: "Install dependencies", code: "npm install" },
+        { title: "Add your keys", code: "cp .env.example .env" },
+        { title: "Run the agent", code: 'npm start -- "your question here"' },
+      ];
   return (
     <div className="overflow-y-auto p-6">
       <div className="mx-auto max-w-2xl space-y-8">
         <section>
           <h3 className="text-[14px] font-semibold">Run it locally</h3>
           <p className="mt-1 text-[13px] text-muted">
-            Requires Node.js 20+. {gen.language === "ts" ? "Strict TypeScript, run directly with tsx — type-check any time with npm run typecheck." : "Plain JavaScript ES modules."} The generated graph mirrors your canvas: each flow node is a LangGraph node and each connection an edge.
+            {isPy
+              ? "Requires Python 3.11+ and uv (docs.astral.sh/uv) — uv creates the virtual environment and installs the packages. FastAPI serves the agent over HTTP, and the generated graph mirrors your canvas: each flow node is a LangGraph node and each connection an edge."
+              : `Requires Node.js 20+. ${gen.language === "ts" ? "Strict TypeScript, run directly with tsx — type-check any time with npm run typecheck." : "Plain JavaScript ES modules."} The generated graph mirrors your canvas: each flow node is a LangGraph node and each connection an edge.`}
           </p>
           <ol className="mt-4 space-y-3">
             {steps.map((s, i) => (
@@ -235,15 +268,14 @@ function SetupPane({ gen, folder, onCopy, onOpen }: { gen: ReturnType<typeof gen
             {Object.entries(gen.dependencies).map(([k, v]) => (
               <span key={k} className="rounded-md border border-line bg-subtle px-2 py-1 font-mono text-[11.5px]">
                 {k}
-                <span className="text-faint">@{v}</span>
+                <span className="text-faint">{isPy ? ` ${v}` : `@${v}`}</span>
               </span>
             ))}
           </div>
           <p className="mt-3 text-[12px] text-muted">Adding to an existing project instead?</p>
           <CopyLine text={install} onCopy={onCopy} />
-          {Object.keys(gen.devDependencies).length > 0 && (
-            <CopyLine text={`npm install -D ${Object.entries(gen.devDependencies).map(([k, v]) => `${k}@${v}`).join(" ")}`} onCopy={onCopy} />
-          )}
+          {Object.keys(gen.devDependencies).length > 0 && <CopyLine text={installDev} onCopy={onCopy} />}
+          {isPy && <p className="mt-2 text-[12px] text-faint">Dev dependencies (pytest, pytest-asyncio) are only needed for tests; uv sync installs them by default.</p>}
         </section>
 
         {gen.warnings.length > 0 && (

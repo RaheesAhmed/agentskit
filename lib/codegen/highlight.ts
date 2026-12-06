@@ -8,9 +8,15 @@ const KEYWORDS = new Set(
 
 const JS = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(`(?:\\[\s\S]|[^`\\])*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(\b\d[\d_.]*\b)|([A-Za-z_$][\w$]*)(?=\s*\()|([A-Za-z_$][\w$]*)|([{}()[\];,.:=<>+\-*/!?&|]+)/g;
 
+const PY_KEYWORDS = new Set(
+  "import from as def class return if elif else for while in not and or is None True False try except finally raise with async await yield lambda pass break continue global nonlocal assert del match case self".split(" "),
+);
+const PY = /(#[^\n]*)|("""[\s\S]*?"""|'''[\s\S]*?'''|[rbufRBUF]{0,2}"(?:\\.|[^"\\\n])*"|[rbufRBUF]{0,2}'(?:\\.|[^'\\\n])*')|(\b\d[\d_.]*\b)|(\b(?:def|class)\s+)([A-Za-z_]\w*)|([A-Za-z_]\w*)(?=\s*\()|([A-Za-z_]\w*)|([{}()[\];,.:=<>+\-*/!?&|@]+)/g;
+
 export function tokenize(code: string, language: string): Token[][] {
   const lines = code.split("\n");
   if (language === "text") return lines.map((l) => [{ t: l }]);
+  if (language === "python") return tokenizePython(code);
   if (language === "markdown") {
     return lines.map((l) => {
       if (/^#{1,6} /.test(l)) return [{ t: l, c: "k" }];
@@ -52,8 +58,35 @@ export function tokenize(code: string, language: string): Token[][] {
   return out;
 }
 
-function splitInline(l: string): Token[] {
-  const tokens: Token[] = [];
+function tokenizePython(code: string): Token[][] {
+  const out: Token[][] = [[]];
+  let last = 0;
+  const push = (t: string, c?: Token["c"]) => {
+    const parts = t.split("\n");
+    parts.forEach((p, i) => {
+      if (i > 0) out.push([]);
+      if (p) out[out.length - 1].push({ t: p, c });
+    });
+  };
+  for (const m of code.matchAll(PY)) {
+    if (m.index! > last) push(code.slice(last, m.index));
+    const [full, comment, str, num, defkw, defname, fn, ident, punct] = m;
+    if (comment) push(full, "c");
+    else if (str) push(full, "s");
+    else if (num) push(full, "n");
+    else if (defkw) {
+      push(defkw, "k");
+      push(defname, "f");
+    } else if (fn) push(full, PY_KEYWORDS.has(fn) ? "k" : "f");
+    else if (ident) push(full, PY_KEYWORDS.has(ident) ? "k" : undefined);
+    else if (punct) push(full, "p");
+    last = m.index! + full.length;
+  }
+  if (last < code.length) push(code.slice(last));
+  return out;
+}
+
+function splitInline(l: string): Token[] {  const tokens: Token[] = [];
   let last = 0;
   for (const m of l.matchAll(/`[^`]+`/g)) {
     if (m.index! > last) tokens.push({ t: l.slice(last, m.index) });

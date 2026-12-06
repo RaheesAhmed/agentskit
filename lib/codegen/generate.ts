@@ -11,13 +11,14 @@ import { voiceConfig } from "../workflow/voice";
 import type { KeyValue, ParamDef, Project, RouteDef, RuleDef, StateVar, UploadRef, WorkflowNode } from "../workflow/types";
 import { toCamel, toIdent } from "../utils";
 import { guardrailsSource } from "./guardrails-src";
+import { generatePythonProject } from "./python/generate";
 
-export type ExportLanguage = "ts" | "js";
+export type ExportLanguage = "ts" | "js" | "py";
 
 export interface GeneratedFile {
   path: string;
   content: string;
-  language: "typescript" | "javascript" | "json" | "markdown" | "shell" | "text";
+  language: "typescript" | "javascript" | "python" | "json" | "markdown" | "shell" | "text";
 }
 
 export interface GeneratedProject {
@@ -130,6 +131,7 @@ class Imports {
 
 // ─────────────────────────── generator
 export function generateProject(input: Project, opts: GenerateOptions = {}): GeneratedProject {
+  if (opts.language === "py") return generatePythonProject(input, opts);
   const ts = (opts.language ?? "ts") === "ts";
   const ext = ts ? "ts" : "js";
   const lang = ts ? "typescript" : "javascript";

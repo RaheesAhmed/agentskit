@@ -34,7 +34,7 @@ function r(source: string, target: string, slot: string): WorkflowEdge {
 /** Groq is the default provider for every template: fast, cheap, and good at tool calling. */
 const GROQ = "openai/gpt-oss-120b";
 const GROQ_FAST = "openai/gpt-oss-20b";
-const GROQ_ALT = "llama-3.3-70b-versatile";
+const GROQ_ALT = "openai/gpt-oss-20b";
 const groq = (id: string, x: number, y: number, model = GROQ, label?: string) => n(id, "model.groq", x, y, { model, temperature: "" }, label ?? `Groq · ${model.replace("openai/", "")}`);
 
 /** Moves nodes to new positions (used to wrap long pipelines onto two rows). */
@@ -67,7 +67,7 @@ const SHOWCASE: Template[] = [
         }, "Travel Concierge"),
         n("output", "logic.output", 1000, 160, {}, "Itinerary"),
         groq("model", 40, 620),
-        groq("backup", 40, 840, GROQ_ALT, "Groq · llama-3.3-70b (fallback)"),
+        groq("backup", 40, 840, GROQ_ALT, "Groq · gpt-oss-20b (fallback)"),
         n("weather", "agent.sub", 300, 620, { name: "weather_scout", description: "Gets the real forecast for a city: geocodes it, then reads Open-Meteo.", systemPrompt: "Find the city's coordinates with geocode_city, then call get_forecast. Summarise temperature, rain and wind per day, and say what to pack." }, "Weather Scout"),
         n("budget", "agent.sub", 600, 620, { name: "budget_planner", description: "Converts currencies with live rates and splits a budget per day and per person.", systemPrompt: "Use convert_currency for live rates and the calculator for all maths. Show your numbers." }, "Budget Planner"),
         n("guide", "agent.sub", 900, 620, { name: "local_guide", description: "Knows neighbourhoods, food, sights and country facts.", systemPrompt: "Use Wikipedia and country_facts. Recommend specific places, and respect dietary needs." }, "Local Guide"),

@@ -1,6 +1,6 @@
 # AgentsKit — Visual AI Agent Builder
 
-Design AI agents and multi-agent systems on a visual canvas, test them against real models, and export clean Node.js code built on **LangChain.js**, **LangGraph.js**, **Deep Agents** and **MCP**.
+Design AI agents and multi-agent systems on a visual canvas, test them against real models, and export clean code — **TypeScript**, **JavaScript** or **Python + FastAPI** — built on **LangChain**, **LangGraph**, **Deep Agents** and **MCP**.
 
 No sign-up — projects and history are stored locally in your browser.
 
@@ -22,8 +22,8 @@ No sign-up — projects and history are stored locally in your browser.
 - **Validation** — missing models, dangling branches, duplicate names, approvals without a checkpointer, unreachable nodes.
 - **Real test runs with live streaming** — the `/api/run` route executes the workflow with LangChain on the server and streams every LangGraph stream mode: LLM text and reasoning tokens, tool-call arguments as the model writes them, tool results, token usage and every internal step, shown live and in an Events tab. Click any step afterwards to inspect its input, output and tool calls. Tool approvals pause the run and resume from the agent's checkpoint; long-term memory persists across test runs in your browser. Only components that execute arbitrary code (Custom Code, custom middleware, Python), npm plugins and local skill folders are limited to exported code.
 - **Production controls** — per-model retries, timeouts, max parallel requests and response caching; a requests-per-minute Rate Limit middleware; model/tool call limits, fallbacks and retries.
-- **Ready to deploy** — the export includes a Hono API server, Dockerfile, `vercel.json` + `api/` entry for Vercel, `langgraph.json` for LangGraph Studio / Agent Server / Agent Chat UI, Vitest tests, a Mermaid diagram (`GRAPH.md`, `npm run graph`) and a time-travel CLI (`npm run history`).
-- **Code export** — a strict **TypeScript** project (or plain JavaScript) split into models, tools, MCP, knowledge, memory, agents and a LangGraph graph, with `package.json`, `tsconfig.json`, `.env.example` and README, downloadable as a zip.
+- **Ready to deploy** — the Node export includes a Hono API server, Dockerfile, `vercel.json` + `api/` entry for Vercel, Vitest tests, a Mermaid diagram (`GRAPH.md`, `npm run graph`) and a time-travel CLI (`npm run history`). The Python export ships a FastAPI server (`/v1/invoke`, SSE streaming, threads, resume), a uv-managed project (`pyproject.toml`, `uv sync`), a uv Dockerfile, pytest tests and the same `langgraph.json` for LangGraph Studio.
+- **Code export** — pick **TypeScript**, **JavaScript** or **Python**: models, tools, MCP, knowledge, memory, agents and a LangGraph graph, with `.env.example` and README, downloadable as a zip.
 - **Templates, history and settings** — 18 editable templates (Groq by default), including eight end-to-end showcases that together use every component: Travel Concierge, Content Studio, Secure Support Desk, Investment Committee, LangChain Docs Expert, Deep Research Analyst, Incident Analyst and Release Manager; a local activity timeline, theme/editor preferences, and JSON backup/restore.
 
 ## Development
@@ -40,7 +40,7 @@ Open http://localhost:3000.
 | Path | Responsibility |
 | --- | --- |
 | `lib/workflow/` | Graph data model, provider & tool catalog, component registry, validation |
-| `lib/codegen/` | Node.js code generation and syntax highlighting |
+| `lib/codegen/` | Code generation (TypeScript, JavaScript and Python/FastAPI) and syntax highlighting |
 | `lib/runtime/` | Server-side workflow execution (test runner) |
 | `lib/builder/` | Editor state (Zustand), undo/redo, auto-layout |
 | `lib/store/` | Local persistence for projects, history and settings |
