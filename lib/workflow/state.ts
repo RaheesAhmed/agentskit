@@ -2,7 +2,7 @@
 // steps read with {{placeholders}} and write via LLM Call / Set Variables /
 // Run Tool. Users can declare them, or simply start writing to a name.
 
-import type { KeyValue, ParamDef, StateVar, StateVarType, Workflow } from "./types";
+import type { KeyValue, ParamDef, StateReducer, StateVar, StateVarType, Workflow } from "./types";
 import { toIdent } from "../utils";
 
 /** Names that are part of every workflow's state or the template language. */
@@ -95,3 +95,21 @@ export const TYPE_LABELS: Record<StateVarType, string> = {
   list: "List",
   json: "JSON object",
 };
+
+/** Reducers that make sense for each type; "replace" always applies. */
+export const REDUCERS_FOR: Record<StateVarType, StateReducer[]> = {
+  text: ["replace"],
+  boolean: ["replace"],
+  list: ["replace", "append"],
+  number: ["replace", "sum"],
+  json: ["replace", "merge"],
+};
+
+export const REDUCER_LABELS: Record<StateReducer, string> = {
+  replace: "Replace (last write wins)",
+  append: "Append to list",
+  sum: "Add up",
+  merge: "Merge objects",
+};
+
+export const reducerOf = (v: StateVar): StateReducer => (v.reducer && REDUCERS_FOR[v.type].includes(v.reducer) ? v.reducer : "replace");

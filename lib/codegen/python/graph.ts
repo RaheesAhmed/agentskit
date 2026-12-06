@@ -3,7 +3,7 @@
 import { cfg } from "../../workflow/graph";
 import { flowOutputs, getComponent, isAgentType } from "../../workflow/registry";
 import { prebuiltTool } from "../../workflow/catalog";
-import { workflowVariables } from "../../workflow/state";
+import { reducerOf, workflowVariables } from "../../workflow/state";
 import type { KeyValue, ParamDef, Project, RouteDef, RuleDef, StateVar, WorkflowNode } from "../../workflow/types";
 import type { GeneratedFile } from "../generate";
 import {
@@ -91,8 +91,15 @@ export function buildGraph(ctx: PyCtx, opts: GraphOptions): GraphResult {
     return expr;
   };
   const typeOfVar = (name: string) => variables.find((x) => x.name === name)?.type ?? "text";
-  const stateVarType = (v: StateVar) =>
-    v.type === "number" ? "float" : v.type === "boolean" ? "bool" : v.type === "list" ? "list[Any]" : v.type === "json" ? "dict[str, Any]" : "str";
+  const stateVarType = (v: StateVar) => {
+    const base =
+      v.type === "number" ? "float" : v.type === "boolean" ? "bool" : v.type === "list" ? "list[Any]" : v.type === "json" ? "dict[str, Any]" : "str";
+    const r = reducerOf(v);
+    if (r === "append" && v.type === "list") return `Annotated[${base}, _collect]`;
+    if (r === "sum" && v.type === "number") return `Annotated[${base}, _add]`;
+    if (r === "merge" && v.type === "json") return `Annotated[${base}, _merge_dicts]`;
+    return base;
+  };
   const guardCode = (n: WorkflowNode) => {
     const guards = ctx.g.slot(n.id, "guardrails").filter((x) => x.type.startsWith("guardrail."));
     const judges = guards.map((x) => (x.type === "guardrail.llm" ? modelOf(ctx, x) : undefined));
@@ -468,7 +475,7 @@ export function buildGraph(ctx: PyCtx, opts: GraphOptions): GraphResult {
     ...mapNodes.map((m) => `    ${m.id}_results: Annotated[list[dict], _collect]`),
     ...variables.map((v) => `${v.description ? `    # ${v.description}\n` : ""}    ${pyName(v.name)}: ${stateVarType(v)}`),
   ];
-  const body = `def _merge_dicts(prev, new):\n    return {**(prev or {}), **(new or {})}\n\n\ndef _collect(prev, new):\n    if new is None:\n        return []\n    return (prev or []) + new\n\n\nclass State(TypedDict, total=False):\n${stateLines.join("\n")}\n\n\n${nodeFns.join("\n\n")}\n\n\nbuilder = StateGraph(State)\n${builder.join("\n")}\n\n\n${defaultsLine}graph = builder.compile(${compile.length ? compile.join(", ") : ""})\n`;
+  const body = `def _merge_dicts(prev, new):\n    return {**(prev or {}), **(new if isinstance(new, dict) else {})}\n\n\ndef _collect(prev, new):\n    if new is None:\n        return list(prev or [])\n    return [*(prev or []), *(new if isinstance(new, list) else [new])]\n\n\ndef _add(prev, new):\n    try:\n        return (prev or 0) + float(new or 0)\n    except (TypeError, ValueError):\n        return prev or 0\n\n\nclass State(TypedDict, total=False):\n${stateLines.join("\n")}\n\n\n${nodeFns.join("\n\n")}\n\n\nbuilder = StateGraph(State)\n${builder.join("\n")}\n\n\n${defaultsLine}graph = builder.compile(${compile.length ? compile.join(", ") : ""})\n`;
 
   if (opts.singleAgent) {
     const a = opts.singleAgent;

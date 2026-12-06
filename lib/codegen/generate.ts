@@ -6,7 +6,7 @@ import { WorkflowGraph, cfg } from "../workflow/graph";
 import { getComponent, flowOutputs, isAgentType } from "../workflow/registry";
 import { PACKAGE_VERSIONS, envsIn, packageOf, prebuiltTool, printExpr, providerInfo, providerKeyEnv, refsIn, type Ref } from "../workflow/catalog";
 import { migrateWorkflow } from "../workflow/migrate";
-import { workflowVariables } from "../workflow/state";
+import { reducerOf, workflowVariables } from "../workflow/state";
 import { voiceConfig } from "../workflow/voice";
 import type { KeyValue, ParamDef, Project, RouteDef, RuleDef, StateVar, UploadRef, WorkflowNode } from "../workflow/types";
 import { toCamel, toIdent } from "../utils";
@@ -2350,6 +2350,15 @@ if (!checkpointId) {
 
 function zodForVar(v: StateVar) {
   const d = v.description ? `.describe(${JSON.stringify(v.description)})` : "";
+  // Reducers that combine updates from several steps (LangGraph ReducedValue).
+  switch (`${reducerOf(v)}:${v.type}`) {
+    case "append:list":
+      return `new ReducedValue(z.array(z.unknown()).default(() => []), {\n    inputSchema: z.unknown(),\n    reducer: (prev, next) => (next == null ? prev : [...prev, ...(Array.isArray(next) ? next : [next])]),\n  })`;
+    case "sum:number":
+      return `new ReducedValue(z.number().default(0), {\n    inputSchema: z.unknown(),\n    reducer: (prev, next) => prev + (typeof next === "number" ? next : Number(next) || 0),\n  })`;
+    case "merge:json":
+      return `new ReducedValue(z.record(z.string(), z.unknown()).default(() => ({})), {\n    inputSchema: z.unknown(),\n    reducer: (prev, next) => (next && typeof next === "object" ? { ...prev, ...next } : prev),\n  })`;
+  }
   switch (v.type) {
     case "number":
       return `z.number().default(0)${d}`;

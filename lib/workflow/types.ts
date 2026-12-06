@@ -129,11 +129,16 @@ export interface WorkflowEdge {
 
 export type StateVarType = "text" | "number" | "boolean" | "list" | "json";
 
+/** How updates from several steps combine (LangGraph state reducer). */
+export type StateReducer = "replace" | "append" | "sum" | "merge";
+
 /** A custom field in the LangGraph state, readable/writable by any step. */
 export interface StateVar {
   name: string;
   type: StateVarType;
   description?: string;
+  /** LangGraph reducer; "replace" (the default) means the last write wins. */
+  reducer?: StateReducer;
 }
 
 export interface Workflow {

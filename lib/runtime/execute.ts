@@ -42,10 +42,10 @@ import { WorkflowGraph, cfg } from "../workflow/graph";
 import { isAgentType } from "../workflow/registry";
 import { prebuiltTool, providerInfo } from "../workflow/catalog";
 import { assertPublicUrl, buildModel, evalExpr, loadSources } from "./build";
-import type { KeyValue, ParamDef, RouteDef, RuleDef, WorkflowNode } from "../workflow/types";
+import type { KeyValue, ParamDef, RouteDef, RuleDef, StateReducer, WorkflowNode } from "../workflow/types";
 import { validateWorkflow } from "../workflow/validate";
 import { toIdent, uid } from "../utils";
-import { coerce, defaultFor, renderTemplate, workflowVariables } from "../workflow/state";
+import { coerce, defaultFor, reducerOf, renderTemplate, workflowVariables } from "../workflow/state";
 import type { AIMessageChunk } from "@langchain/core/messages";
 import { LangChainTracer } from "@langchain/core/tracers/tracer_langchain";
 import { Client as LangSmithClient } from "langsmith/client";
@@ -128,6 +128,8 @@ class RunContext {
   iterations: Record<string, number> = {};
   /** Workflow state variables */
   vars: Record<string, unknown> = {};
+  /** LangGraph reducers declared on the workflow variables */
+  private varReducers = new Map<string, StateReducer>();
   /** Conversation each sub-agent with memory has had during this run */
   private subHistory = new Map<string, RunMessage[]>();
 
@@ -155,6 +157,7 @@ class RunContext {
     const input = this.g.inputs()[0];
     let frontier: string[];
     this.vars = Object.fromEntries(workflowVariables(this.g.wf).map((v) => [v.name, defaultFor(v.type)]));
+    this.varReducers = new Map(workflowVariables(this.g.wf).filter((v) => reducerOf(v) !== "replace").map((v) => [v.name, reducerOf(v)]));
     if (this.req.resume) {
       const r = this.req.resume;
       this.messages = r.messages;
@@ -173,7 +176,7 @@ class RunContext {
         const outVar = toIdent(cfg<string>(node, "outputVar", ""), "");
         this.emit({ type: "node_start", nodeId: node.id, label: node.data.label, at: Date.now() });
         this.emit({ type: "node_end", nodeId: node.id, durationMs: 0, output: answer, detail: "Resumed with Command({ resume })" });
-        if (outVar) this.vars[outVar] = answer;
+        if (outVar) this.applyVars({ [outVar]: answer });
         else this.messages.push({ role: "user", content: answer });
         this.emit({ type: "node_data", nodeId: node.id, ...(outVar ? { vars: { [outVar]: answer } } : { messages: [{ role: "user", content: answer }] }), next: this.g.next(node.id).map((n) => n.data.label) });
         frontier = [...r.frontier, ...this.g.next(node.id).map((n) => n.id)];
@@ -216,7 +219,7 @@ class RunContext {
       // Apply updates in node order (deterministic like LangGraph supersteps).
       for (const r of results) {
         if (r.messages) this.messages.push(...r.messages);
-        if (r.vars) Object.assign(this.vars, r.vars);
+        if (r.vars) this.applyVars(r.vars);
         // Structured output of the step, so it can be inspected as JSON on the canvas.
         if (!r.interrupt && (r.vars || r.messages?.length || r.next.length)) {
           this.emit({
@@ -293,6 +296,26 @@ class RunContext {
       }
     }
     return result;
+  }
+
+  /** Writes step outputs into state, combining with the variable's LangGraph reducer. */
+  private applyVars(updates: Record<string, unknown>) {
+    for (const [key, next] of Object.entries(updates)) {
+      const prev = this.vars[key];
+      switch (this.varReducers.get(key)) {
+        case "append":
+          this.vars[key] = [...(Array.isArray(prev) ? prev : []), ...(next == null ? [] : Array.isArray(next) ? next : [next])];
+          break;
+        case "sum":
+          this.vars[key] = (typeof prev === "number" ? prev : Number(prev) || 0) + (typeof next === "number" ? next : Number(next) || 0);
+          break;
+        case "merge":
+          this.vars[key] = next && typeof next === "object" && !Array.isArray(next) ? { ...(prev && typeof prev === "object" ? prev : {}), ...next } : prev;
+          break;
+        default:
+          this.vars[key] = next;
+      }
+    }
   }
 
   /** Runs a step with its retry policy and timeout (LangGraph fault tolerance). */
@@ -1300,7 +1323,7 @@ class RunContext {
       onCustom: (data, a) => this.emit({ type: "custom", nodeId: reportTo, data, source: src(a) }),
       onStructured: (value) => {
         // Structured fields become workflow variables, like the exported graph.
-        for (const [k, val] of Object.entries(value)) this.vars[toIdent(k)] = val;
+        this.applyVars(Object.fromEntries(Object.entries(value).map(([k, val]) => [toIdent(k), val])));
         this.emit({ type: "log", level: "info", nodeId: reportTo, message: `Structured output: ${JSON.stringify(value).slice(0, 400)}` });
       },
     }).then((answer) => {

@@ -1,8 +1,8 @@
 import { WorkflowGraph, cfg } from "./graph";
 import { getComponent } from "./registry";
 import { prebuiltTool, providerInfo } from "./catalog";
-import { workflowVariables } from "./state";
-import type { Workflow } from "./types";
+import { reducerOf, workflowVariables } from "./state";
+import type { KeyValue, ParamDef, Workflow } from "./types";
 import { toIdent } from "../utils";
 
 export type Severity = "error" | "warning" | "info";
@@ -213,6 +213,30 @@ export function validateWorkflow(wf: Workflow): ValidationResult {
 
   // Cycles without a loop node can run forever.
   if (hasCycleWithoutLoop(g)) add("warning", "The flow contains a cycle without a Loop node. LangGraph's recursion limit will stop it.");
+
+  // Several steps writing the same key without a reducer fails at runtime
+  // ("InvalidUpdateError: Expected dict, got ..." in LangGraph).
+  const writers = new Map<string, string[]>();
+  const write = (raw: unknown, label: string) => {
+    const name = toIdent(String(raw ?? ""), "");
+    if (!name) return;
+    writers.set(name, [...(writers.get(name) ?? []), label]);
+  };
+  for (const n of wf.nodes.filter((x) => used.has(x.id))) {
+    const c = n.data.config;
+    if (n.type === "graph.llm" && cfg(n, "output", "") === "variable") write(c.outputVar, n.data.label);
+    if (n.type === "graph.llm" && cfg(n, "output", "") === "extract") for (const p of (c.extract as ParamDef[]) ?? []) write(p.name, n.data.label);
+    if (n.type === "graph.runTool") write(c.outputVar, n.data.label);
+    if (n.type.startsWith("agent.")) for (const p of (c.structured as ParamDef[]) ?? []) write(p.name, n.data.label);
+    if (n.type === "graph.set") for (const a of (c.assignments as KeyValue[]) ?? []) write(a.key, n.data.label);
+  }
+  const vars = workflowVariables(wf);
+  for (const [name, labels] of writers) {
+    const v = vars.find((x) => x.name === name);
+    if (labels.length > 1 && v && reducerOf(v) === "replace") {
+      add("warning", `${labels.length} steps write “${name}” (${labels.join(", ")}) without a reducer, so LangGraph fails when they update it in the same step.`, undefined, "Open Variables and give it an Append, Add up or Merge rule, or write it from one step.");
+    }
+  }
 
   if (g.agents().length === 0 && !wf.nodes.some((n) => n.type === "graph.llm") && wf.nodes.length > 0)
     add("warning", "Nothing in this workflow talks to a model yet.", undefined, "Add an AI Agent, or an LLM Call from the LangGraph blocks.");

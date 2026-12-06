@@ -7,8 +7,8 @@ import { getComponent, categoryOf, COMPONENTS } from "@/lib/workflow/registry";
 import type { ComponentDef, PortDef } from "@/lib/workflow/types";
 import { FieldEditor } from "./fields";
 import { toWorkflow } from "@/lib/builder/store";
-import { workflowVariables, TYPE_LABELS, RESERVED_NAMES } from "@/lib/workflow/state";
-import type { StateVar, StateVarType } from "@/lib/workflow/types";
+import { workflowVariables, TYPE_LABELS, RESERVED_NAMES, REDUCERS_FOR, REDUCER_LABELS, reducerOf } from "@/lib/workflow/state";
+import type { StateReducer, StateVar, StateVarType } from "@/lib/workflow/types";
 import { Select } from "../ui/field";
 import { Variable } from "lucide-react";
 import { NodeIcon } from "../ui/node-icon";
@@ -576,7 +576,15 @@ function VariablesPanel() {
                     aria-label="Variable name"
                     className={cn("h-7 flex-1 font-mono text-[12px]", clash && "border-err")}
                   />
-                  <Select value={v.type} onChange={(e) => update(i, { type: e.target.value as StateVarType })} aria-label="Type" className="h-7 w-28 text-[12px]">
+                  <Select
+                    value={v.type}
+                    onChange={(e) => {
+                      const type = e.target.value as StateVarType;
+                      update(i, { type, reducer: REDUCERS_FOR[type].includes(reducerOf(v)) ? v.reducer : "replace" });
+                    }}
+                    aria-label="Type"
+                    className="h-7 w-28 text-[12px]"
+                  >
                     {Object.entries(TYPE_LABELS).map(([k, l]) => (
                       <option key={k} value={k}>
                         {l}
@@ -588,6 +596,18 @@ function VariablesPanel() {
                   </button>
                 </div>
                 <Input value={v.description ?? ""} onChange={(e) => update(i, { description: e.target.value })} placeholder="What it holds (optional)" aria-label="Description" className="mt-1.5 h-7 text-[12px]" />
+                {REDUCERS_FOR[v.type].length > 1 && (
+                  <div className="mt-1.5 flex items-center gap-1.5">
+                    <Select value={reducerOf(v)} onChange={(e) => update(i, { reducer: e.target.value as StateReducer })} aria-label="Combine updates" className="h-7 flex-1 text-[12px]">
+                      {REDUCERS_FOR[v.type].map((r) => (
+                        <option key={r} value={r}>
+                          {REDUCER_LABELS[r]}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                )}
+                {v.reducer && v.reducer !== "replace" && <p className="mt-1 text-[11px] text-faint">When several steps write “{v.name}”, LangGraph combines them with this rule.</p>}
                 {clash && <p className="mt-1 text-[11px] text-err">“{v.name}” is reserved — pick another name.</p>}
               </div>
             );
