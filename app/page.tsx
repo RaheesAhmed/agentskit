@@ -258,7 +258,7 @@ export default function Home() {
           </div>
         </div>
         <div className="border-t border-line">
-          <p className="mx-auto max-w-6xl px-4 py-5 text-[12px] text-faint sm:px-6">AgentsKit · Projects are stored locally in your browser.</p>
+          <p className="mx-auto max-w-6xl px-4 py-5 text-[12px] text-faint sm:px-6">AgentsKit · Projects are stored locally in your browser · Independent project, not affiliated with or endorsed by LangChain, Inc.</p>
         </div>
       </footer>
     </div>

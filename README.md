@@ -55,3 +55,16 @@ API keys entered for test runs stay in memory (or session storage if you opt in)
 ## Self-hosting
 
 Test runs block private and local network addresses. To test against local models (Ollama, LM Studio, vLLM) through the Custom provider, set `AGENTSKIT_ALLOW_LOCAL_URLS=1`.
+
+## Credits
+
+AgentsKit is built on open source work from the LangChain team. Exported projects use these libraries directly, and the component and tool names follow their documentation so generated code matches the upstream APIs.
+
+- [LangChain](https://github.com/langchain-ai/langchain) and LangChain.js (MIT): models, tools, middleware and agent construction
+- [LangGraph](https://github.com/langchain-ai/langgraph) and LangGraph.js (MIT): graph runtime, persistence, interrupts and streaming
+- [Deep Agents](https://github.com/langchain-ai/deepagents) (MIT): planning, filesystem backends and subagents
+- [LangSmith](https://www.langchain.com/langsmith): optional tracing for exported projects
+
+The editor canvas uses [React Flow](https://github.com/xyflow/xyflow) (MIT).
+
+AgentsKit is an independent project. It is not affiliated with, sponsored by or endorsed by LangChain, Inc.
