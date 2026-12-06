@@ -1,4 +1,4 @@
-// Turns a workflow graph into a runnable Node.js project (TypeScript by
+// Turns a workflow graph into a runnable project (TypeScript, JavaScript, or
 // default, or plain JavaScript) using the official LangChain.js, LangGraph.js,
 // Deep Agents and MCP adapter APIs.
 

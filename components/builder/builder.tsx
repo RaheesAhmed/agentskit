@@ -359,7 +359,7 @@ function BuilderInner({ project }: { project: Project }) {
         <Button variant="outline" size="sm" onClick={() => setBottom((b) => (b === "test" ? null : "test"))} title="Test agent">
           <Play /> <span className="hidden sm:inline">Test</span>
         </Button>
-        <Button variant="primary" size="sm" onClick={openExport} title="Export Node.js code">
+        <Button variant="primary" size="sm" onClick={openExport} title="Export code">
           <Code2 /> <span className="hidden sm:inline">Export</span>
         </Button>
         <Menu

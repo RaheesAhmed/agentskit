@@ -32,7 +32,7 @@ const STEPS = [
   { title: "Start from a template or a blank canvas", text: "No account. Your project is created instantly and autosaved locally." },
   { title: "Compose your workflow", text: "Drop components, connect them, and configure each one in plain forms — no JSON." },
   { title: "Validate and test", text: "Fix highlighted problems, add an API key, and run it for real in the test panel." },
-  { title: "Export and ship", text: "Download a runnable Node.js project with dependencies, .env example and README." },
+  { title: "Export and ship", text: "Download a runnable TypeScript, JavaScript or Python project with dependencies, .env example and README." },
 ];
 
 export default function Home() {
@@ -75,7 +75,7 @@ export default function Home() {
                 <span className="text-muted">Ship them as real code.</span>
               </h1>
               <p className="mx-auto mt-6 max-w-2xl text-[16px] leading-relaxed text-pretty text-muted sm:text-lg">
-                AgentsKit turns agents, tools, memory, MCP servers and multi-agent logic into blocks you connect visually — then tests them against real models and exports a clean Node.js project.
+                AgentsKit turns agents, tools, memory, MCP servers and multi-agent logic into blocks you connect visually — then tests them against real models and exports a clean TypeScript, JavaScript or Python project.
               </p>
               <div className="mt-8 flex flex-wrap justify-center gap-3">
                 <Link href="/dashboard" className={buttonClass("primary", "lg")}>
@@ -163,7 +163,7 @@ export default function Home() {
         <section id="export" className="scroll-mt-20 border-y border-line bg-panel">
           <div className="mx-auto grid max-w-6xl items-center gap-12 px-4 py-20 sm:px-6 lg:grid-cols-[1fr_1.4fr]">
             <div>
-              <p className="text-[13px] font-medium text-muted">Node.js code export</p>
+              <p className="text-[13px] font-medium text-muted">Multi-language code export</p>
               <h2 className="font-display mt-2 text-[30px] leading-[1.1] text-balance sm:text-[38px]">Your canvas, as code you&apos;d write yourself</h2>
               <ul className="mt-6 space-y-3 text-[14px] text-muted">
                 {[

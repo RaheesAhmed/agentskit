@@ -23,7 +23,7 @@ export const metadata: Metadata = {
     template: "%s · AgentsKit",
   },
   description:
-    "Design AI agents and multi-agent systems on a visual canvas, test them, and export clean Node.js code built on LangChain, LangGraph, DeepAgents and MCP.",
+    "Design AI agents and multi-agent systems on a visual canvas, test them, and export clean TypeScript, JavaScript or Python code built on LangChain, LangGraph, DeepAgents and MCP.",
 };
 
 export const viewport = { themeColor: "#1b1a18", colorScheme: "dark" };
