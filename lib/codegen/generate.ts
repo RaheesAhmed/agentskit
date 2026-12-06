@@ -1188,21 +1188,24 @@ ${N(fn)} async (state) => {
         const listVar = toIdent(cfg<string>(n, "items", ""), "");
         const outVar = toIdent(cfg<string>(n, "outputVar", "results"), "results");
         const limit = Number(n.data.config.maxConcurrency) || 0;
+        if (limit) graphHelpers.add("concurrencyLimit");
         mapNodes.push({ id, base, outVar, listExpr: listVar && varNames.has(listVar) ? `state.${listVar}` : "lastText(state.messages)" });
         if (!(listVar && varNames.has(listVar))) graphHelpers.add("lastText");
+        const invokeExpr = `${modelOf(n) ?? missingModel}.invoke([{ role: "user", content: render(${tpl(cfg(n, "prompt", "{{item}}"))}, values) }])`;
+        const callExpr = limit ? `${base}Limit(() => ${invokeExpr})` : invokeExpr;
         nodeFns.push(
           `// ${n.data.label}: fans out one task per item with the Send API, then collects the results (map-reduce)
 ${N(fn)} async () => ({ ${base}Results: null });
-const ${fn}Item = async (input${T(": { messages: BaseMessage[]; item: unknown; index: number } & Record<string, unknown>")}) => {
+${limit ? `const ${base}Limit = concurrencyLimit(${limit});\n` : ""}const ${fn}Item = async (input${T(": { messages: BaseMessage[]; item: unknown; index: number } & Record<string, unknown>")}) => {
   const item = typeof input.item === "string" ? input.item : JSON.stringify(input.item);
   const values = { ...input, item };
-  const response = await ${modelOf(n) ?? missingModel}.invoke([{ role: "user", content: render(${tpl(cfg(n, "prompt", "{{item}}"))}, values) }]);
+  const response = await ${callExpr};
   return { ${base}Results: [{ index: input.index, text: response.text }] };
 };
 ${N(`${fn}Collect`)} async (state) => ({
   ${outVar}: [...(state.${base}Results ?? [])].sort((a, b) => a.index - b.index).map((r) => r.text),
 });
-/** One Send per item${limit ? ` (the graph runs at most ${limit} at once via maxConcurrency)` : ""}. */
+/** One Send per item${limit ? ` (at most ${limit} run at once)` : ""}. */
 const ${base}Fanout = (state${T(": typeof State.State")}) => {
   const raw = ${mapNodes.at(-1)!.listExpr}${T(" as unknown")};
   const items = Array.isArray(raw) ? raw : String(raw ?? "").split("\\n").map((x) => x.trim()).filter(Boolean);
@@ -1966,6 +1969,21 @@ export function render(template${T(": string")}, state${T(": { messages: BaseMes
     const v = values[key];
     return v === undefined || v === null ? "" : typeof v === "string" ? v : JSON.stringify(v);
   });
+}`,
+    concurrencyLimit: `/** Caps how many calls run at once; the rest wait in FIFO order. */
+export function concurrencyLimit(max${T(": number")}) {
+  let active = 0;
+  const queue${T(": (() => void)[]")} = [];
+  return async ${ts ? "<T>" : ""}(run${T(": () => Promise<T>")})${T(": Promise<T>")} => {
+    if (active >= max) await new Promise${T("<void>")}((resolve) => queue.push(resolve));
+    active++;
+    try {
+      return await run();
+    } finally {
+      active--;
+      queue.shift()?.();
+    }
+  };
 }`,
     memoryTools: `import { tool } from "langchain";
 ${ts ? 'import type { BaseStore } from "@langchain/langgraph";\nimport type { ToolRuntime } from "@langchain/core/tools";\n' : ""}import * as z from "zod";

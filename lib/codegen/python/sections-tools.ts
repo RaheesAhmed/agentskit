@@ -74,6 +74,64 @@ function pyPrebuilt(ctx: PyCtx, id: string, c: Record<string, unknown>): string 
     case "wikipedia":
       addDep(ctx, "langchain-community");
       return `WikipediaQueryRun(api_wrapper=WikipediaAPIWrapper(top_k_results=${Number(c.topKResults) || 3}, doc_content_chars_max=${Number(c.maxDocContentLength) || 4000}))`;
+    case "exa_search":
+      addDep(ctx, "langchain-exa");
+      ctx.env.set("EXASEARCH_API_KEY", "Exa API key — https://dashboard.exa.ai");
+      return `build_exa_search_tool(${Number(c.maxResults) || 5})`;
+    case "perplexity_search":
+      addDep(ctx, "langchain-perplexity");
+      ctx.env.set("PERPLEXITY_API_KEY", "Perplexity API key — https://www.perplexity.ai/settings/api");
+      return `build_perplexity_search_tool(${Number(c.maxResults) || 5})`;
+    case "brave_search":
+      addDep(ctx, "langchain-community");
+      ctx.env.set("BRAVE_SEARCH_API_KEY", "Brave Search API key — https://brave.com/search/api/");
+      return `BraveSearch.from_api_key(os.environ.get("BRAVE_SEARCH_API_KEY", ""), search_kwargs={"max_results": 5})`;
+    case "serpapi":
+      addDep(ctx, "langchain-community");
+      addDep(ctx, "google-search-results");
+      ctx.env.set("SERPAPI_API_KEY", "SerpAPI key — https://serpapi.com/manage-api-key");
+      return "build_serpapi_tool()";
+    case "serper":
+      addDep(ctx, "langchain-community");
+      ctx.env.set("SERPER_API_KEY", "Serper API key — https://serper.dev");
+      return `GoogleSerperRun(api_wrapper=GoogleSerperAPIWrapper(serper_api_key=os.environ.get("SERPER_API_KEY", ""), k=5))`;
+    case "searchapi":
+      addDep(ctx, "langchain-community");
+      ctx.env.set("SEARCHAPI_API_KEY", "SearchApi key — https://www.searchapi.io");
+      return `SearchAPIRun(api_wrapper=SearchApiAPIWrapper(searchapi_api_key=os.environ.get("SEARCHAPI_API_KEY", "")))`;
+    case "google_custom_search":
+      addDep(ctx, "langchain-community");
+      addDep(ctx, "google-api-python-client");
+      ctx.env.set("GOOGLE_API_KEY", "Google API key");
+      ctx.env.set("GOOGLE_CSE_ID", "Google Programmable Search engine ID");
+      return "build_google_custom_search_tool(5)";
+    case "searxng":
+      addDep(ctx, "langchain-community");
+      ctx.env.set("SEARXNG_API_BASE", "SearXNG base URL, e.g. https://searx.example.com");
+      return `SearxSearchResults(wrapper=SearxSearchWrapper(searx_host=os.environ.get("SEARXNG_API_BASE", "")), num_results=${Number(c.numResults) || 5})`;
+    case "dataforseo":
+      addDep(ctx, "langchain-community");
+      ctx.env.set("DATAFORSEO_LOGIN", "DataForSEO login");
+      ctx.env.set("DATAFORSEO_PASSWORD", "DataForSEO password");
+      return `DataForSeoAPISearchRun(api_wrapper=DataForSeoAPIWrapper(api_login=os.environ.get("DATAFORSEO_LOGIN", ""), api_password=os.environ.get("DATAFORSEO_PASSWORD", "")))`;
+    case "stackexchange":
+      addDep(ctx, "langchain-community");
+      return `StackExchangeTool(api_wrapper=StackExchangeAPIWrapper(max_results=${Number(c.maxResult) || 3}))`;
+    case "wolframalpha":
+      addDep(ctx, "langchain-community");
+      addDep(ctx, "wolframalpha");
+      ctx.env.set("WOLFRAM_ALPHA_APPID", "Wolfram Alpha App ID — https://developer.wolframalpha.com");
+      return `WolframAlphaQueryRun(api_wrapper=WolframAlphaAPIWrapper(wolfram_alpha_appid=os.environ.get("WOLFRAM_ALPHA_APPID", "")))`;
+    case "google_places":
+      ctx.env.set("GOOGLE_PLACES_API_KEY", "Google Places API key");
+      return "build_google_places_tool()";
+    case "google_routes":
+      ctx.env.set("GOOGLE_ROUTES_API_KEY", "Google Routes API key");
+      return "build_google_routes_tool()";
+    case "dalle":
+      addDep(ctx, "openai");
+      ctx.env.set("OPENAI_API_KEY", "OpenAI API key");
+      return `build_dalle_image_tool(${py(c.model || "dall-e-3")})`;
     default:
       return undefined;
   }
@@ -87,6 +145,20 @@ const PREBUILT_IMPORTS: Record<string, string[]> = {
   duckduckgo: ["from langchain_community.tools import DuckDuckGoSearchRun"],
   wikipedia: ["from langchain_community.tools import WikipediaQueryRun", "from langchain_community.utilities import WikipediaAPIWrapper"],
   calculator: ["from src.helpers import calculator_tool"],
+  exa_search: ["from src.helpers import build_exa_search_tool"],
+  perplexity_search: ["from src.helpers import build_perplexity_search_tool"],
+  brave_search: ["from langchain_community.tools import BraveSearch"],
+  serpapi: ["from src.helpers import build_serpapi_tool"],
+  serper: ["from langchain_community.tools import GoogleSerperRun", "from langchain_community.utilities import GoogleSerperAPIWrapper"],
+  searchapi: ["from langchain_community.tools import SearchAPIRun", "from langchain_community.utilities import SearchApiAPIWrapper"],
+  google_custom_search: ["from src.helpers import build_google_custom_search_tool"],
+  searxng: ["from langchain_community.tools import SearxSearchResults", "from langchain_community.utilities import SearxSearchWrapper"],
+  dataforseo: ["from langchain_community.tools.dataforseo_api_search import DataForSeoAPISearchRun", "from langchain_community.utilities.dataforseo_api_search import DataForSeoAPIWrapper"],
+  stackexchange: ["from langchain_community.tools import StackExchangeTool", "from langchain_community.utilities import StackExchangeAPIWrapper"],
+  wolframalpha: ["from langchain_community.tools import WolframAlphaQueryRun", "from langchain_community.utilities import WolframAlphaAPIWrapper"],
+  google_places: ["from src.helpers import build_google_places_tool"],
+  google_routes: ["from src.helpers import build_google_routes_tool"],
+  dalle: ["from src.helpers import build_dalle_image_tool"],
 };
 
 export function toolVar(ctx: PyCtx, t: WorkflowNode) {
@@ -96,9 +168,38 @@ export function toolVar(ctx: PyCtx, t: WorkflowNode) {
 export function toolSupported(t: WorkflowNode) {
   if (t.type === "tool.python" || t.type === "tool.composio" || t.type === "skill.plugin") return false;
   if (t.type.startsWith("prebuilt.")) {
-    return ["openai_web_search", "openai_code_interpreter", "openai_image_generation", "anthropic_web_search", "anthropic_web_fetch", "anthropic_code_execution", "gemini_google_search", "gemini_code_execution", "gemini_url_context", "tavily_search", "tavily_extract", "tavily_crawl", "tavily_map", "calculator", "duckduckgo", "wikipedia"].includes(
-      t.type.slice("prebuilt.".length),
-    );
+    return [
+      "openai_web_search",
+      "openai_code_interpreter",
+      "openai_image_generation",
+      "anthropic_web_search",
+      "anthropic_web_fetch",
+      "anthropic_code_execution",
+      "gemini_google_search",
+      "gemini_code_execution",
+      "gemini_url_context",
+      "tavily_search",
+      "tavily_extract",
+      "tavily_crawl",
+      "tavily_map",
+      "calculator",
+      "duckduckgo",
+      "wikipedia",
+      "exa_search",
+      "perplexity_search",
+      "brave_search",
+      "serpapi",
+      "serper",
+      "searchapi",
+      "google_custom_search",
+      "searxng",
+      "dataforseo",
+      "stackexchange",
+      "wolframalpha",
+      "google_places",
+      "google_routes",
+      "dalle",
+    ].includes(t.type.slice("prebuilt.".length));
   }
   return true;
 }

@@ -170,6 +170,8 @@ export interface PyCtx {
   dataPathFor: Map<string, string>;
   /** Tools whose Python variable is emitted by the tool module (function or list). */
   toolVars: Map<string, string>;
+  /** MCP resource/prompt nodes that were wired into src/mcp.py. */
+  mcpContextNodes: Set<string>;
   skills: GeneratedFile[];
   /** Modules referenced across files; set while generating. */
   needs: { models: boolean; tools: boolean; mcp: boolean; mcpContext: boolean; memory: boolean; agents: boolean };

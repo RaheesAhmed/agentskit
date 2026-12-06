@@ -975,7 +975,7 @@ export const COMPONENTS: ComponentDef[] = [
       { key: "items", label: "List state key", type: "variable", required: true, help: "A list (or text with one item per line)." },
       { key: "prompt", label: "Prompt per item", type: "textarea", required: true, help: "{{item}} is the current item; other {{variables}} work too." },
       { key: "outputVar", label: "Reduce results into state key", type: "text", required: true },
-      { key: "maxConcurrency", label: "Max concurrency", type: "number", min: 1, max: 50, advanced: true, placeholder: "Unlimited" },
+      { key: "maxConcurrency", label: "Max concurrency", type: "number", min: 1, max: 50, advanced: true, placeholder: "Unlimited", help: "Caps how many items run at once; the rest wait their turn." },
     ],
     defaults: { name: "for_each", items: "", prompt: "Summarise this in one sentence:\n\n{{item}}", outputVar: "results", maxConcurrency: "" },
     availability: "ready",

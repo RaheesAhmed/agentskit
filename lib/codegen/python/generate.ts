@@ -59,6 +59,7 @@ export function generatePythonProject(input: Project, opts: GenerateOptions = {}
     dataFiles: [] as GeneratedFile[],
     dataPathFor: new Map<string, string>(),
     toolVars: new Map<string, string>(),
+    mcpContextNodes: new Set<string>(),
     skills: [] as GeneratedFile[],
     needs: { models: false, tools: false, mcp: false, mcpContext: false, memory: false, agents: false },
   };

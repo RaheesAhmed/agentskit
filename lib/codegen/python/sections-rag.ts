@@ -1,7 +1,7 @@
 // Python export — models, knowledge (RAG) and MCP servers.
 
 import { cfg } from "../../workflow/graph";
-import type { UploadRef, WorkflowNode } from "../../workflow/types";
+import type { KeyValue, UploadRef, WorkflowNode } from "../../workflow/types";
 import type { GeneratedFile } from "../generate";
 import {
   addDep,
@@ -14,7 +14,7 @@ import {
   safeFileName,
   type PyCtx,
 } from "./base";
-import { mcpPy } from "./runtime";
+import { mcpPy, type McpContextDef } from "./runtime";
 
 export function buildModels(ctx: PyCtx): GeneratedFile | undefined {
   const models = ctx.nodes.filter((n) => n.type.startsWith("model."));
@@ -198,10 +198,26 @@ export function buildMcp(ctx: PyCtx): { file?: GeneratedFile; servers: WorkflowN
     return { name, config: `{${parts.join(", ")}}` };
   });
   const contextNodes = ctx.nodes.filter((n) => n.type === "mcp.resource" || n.type === "mcp.prompt");
+  const contextDefs: McpContextDef[] = [];
   for (const n of contextNodes) {
-    ctx.warnings.push(`${n.data.label}: MCP ${n.type === "mcp.resource" ? "resources" : "prompts"} aren't exported to Python yet.`);
+    const serverNode = ctx.g.slot(n.id, "server")[0];
+    if (!serverNode) {
+      ctx.warnings.push(`${n.data.label}: connect an MCP server to load it into prompts.`);
+      continue;
+    }
+    const kind = n.type === "mcp.resource" ? "resource" : "prompt";
+    const target = String(kind === "resource" ? cfg(n, "uri", "") : cfg(n, "promptName", ""));
+    if (!target) {
+      ctx.warnings.push(`${n.data.label}: add the ${kind === "resource" ? "resource URI" : "prompt name"}.`);
+      continue;
+    }
+    const args = Object.fromEntries(
+      (cfg<KeyValue[]>(n, "arguments", []) ?? []).filter((a) => a.key).map((a) => [a.key, String(a.value ?? "")]),
+    );
+    contextDefs.push({ id: n.id, server: serverNameOf(ctx, serverNode), kind, target, arguments: args });
+    ctx.mcpContextNodes.add(n.id);
   }
-  let content = mcpPy(defs);
+  let content = mcpPy(defs, contextDefs);
   if (usesEnv) {
     content = content.replace("from langchain.mcp import MCPAdapter", "from langchain.mcp import MCPAdapter\n\nfrom src.helpers import env");
   }

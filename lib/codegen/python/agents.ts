@@ -59,12 +59,17 @@ export function buildAgents(ctx: PyCtx, memory: { checkpointer: boolean; store: 
   const promptOf = (n: WorkflowNode, o: { inlineSkills: boolean }) => {
     const base = String(cfg(n, "systemPrompt", "") ?? "");
     const extras: string[] = [];
+    const context: string[] = [];
     for (const s of ctx.g.slot(n.id, "skills")) {
       if (s.type === "skill.add" && o.inlineSkills) {
         extras.push(`\n\n## Skill: ${cfg(s, "name", "")}\nUse when: ${cfg(s, "description", "")}\n\n${cfg(s, "instructions", "")}`);
+      } else if ((s.type === "mcp.resource" || s.type === "mcp.prompt") && ctx.mcpContextNodes.has(s.id)) {
+        ctx.needs.mcpContext = true;
+        context.push(py(s.id));
       }
     }
-    return py(base + extras.join(""));
+    const literal = py(base + extras.join(""));
+    return context.length ? `${literal} + mcp.mcp_context(\n        ${context.join(",\n        ")},\n    )` : literal;
   };
 
   const guardJudge = (mw: WorkflowNode) => {
@@ -503,7 +508,7 @@ export function buildAgents(ctx: PyCtx, memory: { checkpointer: boolean; store: 
 
   if (ctx.needs.models) imports.add("from src import models");
   if (ctx.needs.tools) imports.add("from src import tools");
-  if (ctx.needs.mcp) imports.add("from src import mcp");
+  if (ctx.needs.mcp || ctx.needs.mcpContext) imports.add("from src import mcp");
   if (ctx.needs.memory) imports.add("from src import memory");
   void deepUsed;
   if (!lines.length) return { agentNodes, subAgentNodes, subNeedsInstance, singleAgent };

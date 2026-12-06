@@ -1,6 +1,6 @@
 // Static runtime modules for the Python + FastAPI exporter.
 
-import { indent, PyImports, py } from "./base";
+import { indent, PyImports, py, pylit } from "./base";
 
 /** src/helpers.py — small shared utilities and tool factories. */
 export const HELPERS_PY = String.raw`import ast
@@ -301,6 +301,139 @@ def calculator_tool():
     return calculator
 
 
+def build_serpapi_tool():
+    """Google results through SerpAPI; the package ships a utility but no Tool class."""
+
+    @tool
+    async def serpapi_search(query: str) -> str:
+        """Google search results."""
+        from langchain_community.utilities.serpapi import SerpAPIWrapper
+
+        wrapper = SerpAPIWrapper(serpapi_api_key=os.environ.get("SERPAPI_API_KEY", ""))
+        return str(await wrapper.arun(query))
+
+    return serpapi_search
+
+
+def build_google_custom_search_tool(num_results: int = 5):
+    """Google Programmable Search Engine results; the package ships a utility but no Tool class."""
+
+    @tool
+    async def google_custom_search(query: str) -> str:
+        """Google Programmable Search Engine results."""
+        import asyncio
+
+        from langchain_community.utilities.google_search import GoogleSearchAPIWrapper
+
+        wrapper = GoogleSearchAPIWrapper(
+            google_api_key=os.environ.get("GOOGLE_API_KEY", ""),
+            google_cse_id=os.environ.get("GOOGLE_CSE_ID", ""),
+        )
+        results = await asyncio.to_thread(wrapper.results, query, num_results)
+        return json.dumps(results, default=str)
+
+    return google_custom_search
+
+
+def build_exa_search_tool(num_results: int = 5):
+    @tool
+    async def exa_search(query: str) -> str:
+        """Neural web search that finds pages by meaning."""
+        from langchain_exa import ExaSearchResults
+
+        search = ExaSearchResults(exa_api_key=os.environ.get("EXASEARCH_API_KEY", ""))
+        result = await search.ainvoke({"query": query, "num_results": num_results})
+        return result if isinstance(result, str) else json.dumps(result, default=str)
+
+    return exa_search
+
+
+def build_perplexity_search_tool(max_results: int = 5):
+    @tool
+    async def perplexity_search(query: str) -> str:
+        """Ranked web results from Perplexity's Search API."""
+        from langchain_perplexity import PerplexitySearchResults
+
+        search = PerplexitySearchResults(pplx_api_key=os.environ.get("PERPLEXITY_API_KEY", ""))
+        result = await search.ainvoke({"query": query, "max_results": max_results})
+        return result if isinstance(result, str) else json.dumps(result, default=str)
+
+    return perplexity_search
+
+
+def build_google_places_tool(api_key_env: str = "GOOGLE_PLACES_API_KEY"):
+    """Text search on Google Places (Places API v1)."""
+
+    @tool
+    async def google_places(query: str) -> str:
+        """Find places, addresses and business details on Google Maps."""
+        key = os.environ.get(api_key_env, "")
+        if not key:
+            return f"Set {api_key_env} to a Google Places API key."
+        async with httpx.AsyncClient() as client:
+            res = await client.post(
+                "https://places.googleapis.com/v1/places:searchText",
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Goog-Api-Key": key,
+                    "X-Goog-FieldMask": "places.displayName,places.formattedAddress,places.rating,places.userRatingCount,places.websiteUri,places.nationalPhoneNumber,places.googleMapsUri",
+                },
+                json={"textQuery": query},
+                timeout=30,
+            )
+        return read_response(res)
+
+    return google_places
+
+
+def build_google_routes_tool(api_key_env: str = "GOOGLE_ROUTES_API_KEY"):
+    """Directions between two addresses (Routes API v2)."""
+
+    @tool
+    async def google_routes(origin: str, destination: str, travel_mode: str = "DRIVE") -> str:
+        """Distance, travel time and route between two places."""
+        key = os.environ.get(api_key_env, "")
+        if not key:
+            return f"Set {api_key_env} to a Google Routes API key."
+        async with httpx.AsyncClient() as client:
+            res = await client.post(
+                "https://routes.googleapis.com/directions/v2:computeRoutes",
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Goog-Api-Key": key,
+                    "X-Goog-FieldMask": "routes.duration,routes.distanceMeters,routes.legs.steps.navigationInstruction,routes.polyline.encodedPolyline",
+                },
+                json={
+                    "origin": {"address": origin},
+                    "destination": {"address": destination},
+                    "travelMode": travel_mode.upper(),
+                },
+                timeout=30,
+            )
+        return read_response(res)
+
+    return google_routes
+
+
+def build_dalle_image_tool(model: str = "dall-e-3"):
+    @tool
+    async def generate_image(prompt: str) -> str:
+        """Generate an image from a text prompt with an OpenAI image model."""
+        from openai import AsyncOpenAI
+
+        result = await AsyncOpenAI().images.generate(model=model, prompt=prompt, n=1)
+        image = result.data[0] if result.data else None
+        if image is None:
+            return "No image was generated."
+        url = getattr(image, "url", None)
+        if url:
+            return url
+        data = getattr(image, "b64_json", "") or ""
+        return f"data:image/png;base64,{data}" if data else "No image was generated."
+
+    return generate_image
+
+
 class _RateLimitMiddleware(AgentMiddleware):
     def __init__(self, per_minute: int):
         super().__init__()
@@ -483,12 +616,26 @@ export interface McpDef {
   config: string;
 }
 
-export function mcpPy(defs: McpDef[]) {
+export interface McpContextDef {
+  /** Workflow node id; also the key in MCP_CONTEXT. */
+  id: string;
+  server: string;
+  kind: "resource" | "prompt";
+  /** Resource URI or prompt name. */
+  target: string;
+  arguments: Record<string, string>;
+}
+
+export function mcpPy(defs: McpDef[], context: McpContextDef[] = []) {
   const imports = new PyImports();
   imports.add("import asyncio");
   imports.add("import os");
   imports.add("import threading");
   imports.from("langchain.mcp", "MCPAdapter");
+  const specs = context.map(
+    (c) =>
+      `    ${py(c.id)}: {\n        "server": ${py(c.server)},\n        "kind": ${py(c.kind)},\n        ${c.kind === "resource" ? `"uri": ${py(c.target)},` : `"name": ${py(c.target)},\n        "arguments": ${pylit(c.arguments)},`}\n    },`,
+  );
   return `${imports}
 
 # One connection per MCP server. Tool names from a server are namespaced with
@@ -497,30 +644,53 @@ MCP_SERVERS = {
 ${defs.map((d) => `    ${py(d.name)}: ${indent(d.config, 4).trim()},`).join("\n")}
 }
 
+# Resources and prompts fetched at startup and appended to agent prompts.
+MCP_CONTEXT_SPECS = {
+${specs.join("\n")}
+}
 
-async def _load_all() -> dict:
+
+async def _read_context(adapter: MCPAdapter, spec: dict) -> str:
+    client = adapter.client
+    if spec["kind"] == "resource":
+        contents = await client.read_resource(spec["uri"])
+        return "\\n".join(getattr(part, "text", "") or "" for part in contents)
+    prompt = await client.get_prompt(spec["name"], spec.get("arguments") or None)
+    parts = []
+    for message in prompt.messages:
+        content = getattr(message, "content", None)
+        if getattr(content, "type", "") == "text":
+            parts.append(getattr(content, "text", ""))
+    return "\\n\\n".join(part for part in parts if part)
+
+
+async def _load_all() -> tuple:
     loaded: dict = {}
+    context: dict = {}
     for name, config in MCP_SERVERS.items():
         async with MCPAdapter({"mcpServers": {name: config}}) as adapter:
             loaded[name] = await adapter.list_tools()
-    return loaded
+            for node_id, spec in MCP_CONTEXT_SPECS.items():
+                if spec["server"] == name:
+                    context[node_id] = await _read_context(adapter, spec)
+    return loaded, context
 
 
-def _load_blocking() -> dict:
+def _load_blocking() -> tuple:
     return asyncio.run(_load_all())
 
 
-def _bootstrap() -> dict:
+def _bootstrap() -> tuple:
     try:
         asyncio.get_running_loop()
     except RuntimeError:
         return _load_blocking()
-    result: dict = {}
+    result: list = []
     errors: list = []
 
     def worker() -> None:
         try:
-            result.update(_load_blocking())
+            result.append(_load_blocking())
         except Exception as err:  # noqa: BLE001
             errors.append(err)
 
@@ -529,10 +699,16 @@ def _bootstrap() -> dict:
     thread.join()
     if errors:
         raise errors[0]
-    return result
+    return result[0]
 
 
-MCP_TOOLS = _bootstrap()
+MCP_TOOLS, MCP_CONTEXT = _bootstrap()
+
+
+def mcp_context(*node_ids: str) -> str:
+    """Resources and prompts fetched at startup, ready to append to a system prompt."""
+    parts = [MCP_CONTEXT[n] for n in node_ids if MCP_CONTEXT.get(n)]
+    return "\\n\\n" + "\\n\\n".join(parts) if parts else ""
 
 
 def mcp_tools(server: str, only=None) -> list:
