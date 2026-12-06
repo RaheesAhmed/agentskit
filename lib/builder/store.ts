@@ -128,12 +128,17 @@ interface BuilderState {
   /** Node whose run output is shown in the output viewer */
   outputNode: string | null;
   openOutput: (id: string | null) => void;
+  /** Canvas detail level (semantic zoom): 0 chips, 1 focused, 2 full */
+  zoomTier: 0 | 1 | 2;
+  setZoomTier: (t: 0 | 1 | 2) => void;
 
   load: (projectId: string, name: string, wf: Workflow) => void;
   setName: (name: string) => void;
   onNodesChange: (changes: NodeChange<AkNode>[]) => void;
   onEdgesChange: (changes: EdgeChange<AkEdge>[]) => void;
   connect: (c: Connection) => void;
+  /** Drag an edge's end onto another handle instead of deleting and redrawing it */
+  reconnectEdge: (id: string, c: Connection) => void;
   addNode: (type: string, position: { x: number; y: number }, opts?: { connectTo?: { nodeId: string; slot: string } }) => string | null;
   updateConfig: (id: string, patch: Record<string, unknown>) => void;
   updateLabel: (id: string, label: string) => void;
@@ -265,6 +270,10 @@ export const useBuilder = create<BuilderState>((set, get) => ({
   openPicker: (p) => set({ picker: p }),
   outputNode: null,
   openOutput: (id) => set({ outputNode: id }),
+  zoomTier: 2,
+  setZoomTier: (t) => {
+    if (get().zoomTier !== t) set({ zoomTier: t });
+  },
   checkpoints: {},
   pendingReplay: null,
   requestReplay: (r) => set({ pendingReplay: r, outputNode: null }),
@@ -417,6 +426,27 @@ export const useBuilder = create<BuilderState>((set, get) => ({
       detail: removed.length === 1 ? `Removed ${removed[0].data.label}` : `Removed ${removed.length} components`,
       status: "info",
     });
+  },
+
+  reconnectEdge: (id, c) => {
+    const { nodes, edges } = get();
+    if (!isValidConnection(nodes, c)) return;
+    const old = edges.find((e) => e.id === id);
+    if (!old) return;
+    const exists = edges.some(
+      (e) => e.id !== id && e.source === c.source && e.target === c.target && e.sourceHandle === (c.sourceHandle ?? "out") && e.targetHandle === (c.targetHandle ?? "in"),
+    );
+    if (exists) return;
+    const target = nodes.find((n) => n.id === c.target)!;
+    const def = getComponent(target.data.kind);
+    const slot = def?.slots?.find((s) => s.id === c.targetHandle);
+    get().checkpoint();
+    let next = edges.filter((e) => e.id !== id);
+    if (slot && !slot.multiple) next = next.filter((e) => !(e.target === c.target && e.targetHandle === c.targetHandle));
+    const edge = toAkEdge({ id, source: c.source!, sourceHandle: c.sourceHandle ?? "out", target: c.target!, targetHandle: c.targetHandle ?? "in" });
+    set((s) => ({ edges: [...next, edge], revision: s.revision + 1 }));
+    const src = nodes.find((n) => n.id === c.source);
+    logActivity({ type: "workflow.changed", ...projectMeta(), detail: `Rewired ${src?.data.label} → ${target.data.label}`, status: "info" });
   },
 
   deleteEdge: (id) => {

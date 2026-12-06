@@ -1,8 +1,8 @@
 "use client";
 
-import { memo } from "react";
+import { memo, useRef, useState } from "react";
 import { Handle, Position, useConnection, type NodeProps } from "@xyflow/react";
-import { Check, Loader2, AlertCircle, Pause, MinusCircle, Plus, Braces } from "lucide-react";
+import { Check, Loader2, AlertCircle, Pause, MinusCircle, Plus, Braces, Copy, Trash2 } from "lucide-react";
 import { getComponent, categoryOf, flowOutputs, providerInfo } from "@/lib/workflow/registry";
 import { useBuilder, findCompatibleConnection, type AkNode } from "@/lib/builder/store";
 import { ComponentMark } from "../ui/component-mark";
@@ -107,6 +107,22 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
   const cat = categoryOf(data.kind);
   const run = useBuilder((s) => s.runs[id]);
   const highlight = useBuilder((s) => s.highlight === id);
+  // Semantic zoom: 0 chips (far), 1 focused (no summaries), 2 full.
+  const tier = useBuilder((s) => s.zoomTier);
+  const far = tier === 0;
+  const mid = tier <= 1;
+  // Hover peek: details without clicking, after a short dwell.
+  const [peek, setPeek] = useState(false);
+  const peekTimer = useRef<number | null>(null);
+  const hoverIn = () => {
+    if (peekTimer.current) window.clearTimeout(peekTimer.current);
+    peekTimer.current = window.setTimeout(() => setPeek(true), 280);
+  };
+  const hoverOut = () => {
+    if (peekTimer.current) window.clearTimeout(peekTimer.current);
+    peekTimer.current = null;
+    setPeek(false);
+  };
   // While a connection is being dragged, work out whether it could land here.
   const dragFrom = useConnection((c) => (c.inProgress && c.fromHandle ? `${c.fromHandle.nodeId}|${c.fromHandle.id ?? ""}|${c.fromHandle.type}` : ""));
   let drop: { targetHandle: string | null; sourceHandle: string | null } | null = null;
@@ -161,11 +177,30 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
         highlight && "ring-2 ring-warn",
         st?.ring,
         drop && "ring-2 ring-accent/40 hover:ring-4 hover:ring-accent/70",
-        // Room for every resource slot's label and + button.
-        compact ? "w-[210px]" : io ? "w-[220px]" : slots.length >= 6 ? "w-[380px]" : slots.length === 5 ? "w-[320px]" : "w-[260px]",
+        far
+          ? compact
+            ? "w-[166px]"
+            : io
+              ? "w-[176px]"
+              : slots.length >= 6
+                ? "w-[280px]"
+                : slots.length >= 5
+                  ? "w-[250px]"
+                  : "w-[200px]"
+          : compact
+            ? "w-[210px]"
+            : io
+              ? "w-[220px]"
+              : slots.length >= 6
+                ? "w-[380px]"
+                : slots.length === 5
+                  ? "w-[320px]"
+                  : "w-[260px]",
         dropDimmed && "opacity-40",
       )}
       style={{ ["--node-color" as string]: color }}
+      onMouseEnter={hoverIn}
+      onMouseLeave={hoverOut}
     >
       {def.provides && (
         <Handle
@@ -179,25 +214,27 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
       )}
       {def.flowIn && <Handle type="target" position={Position.Left} id="in" title="Input" />}
 
-      <div className={cn("flex gap-2.5", compact ? "items-center p-2.5" : "items-start p-3 pb-2.5")}>
-        <ComponentMark def={def} />
+      <div className={cn("flex gap-2.5", compact || far ? "items-center p-2.5" : "items-start p-3 pb-2.5", far && "gap-2 p-2")}>
+        <ComponentMark def={def} size={far ? "sm" : "md"} />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <span className="truncate text-[13px] leading-tight font-semibold">{data.label}</span>
-            {def.availability !== "ready" && (
+            <span className={cn("truncate leading-tight font-semibold", far ? "text-[12px]" : "text-[13px]")}>{data.label}</span>
+            {def.availability !== "ready" && !far && (
               <span className="shrink-0 rounded px-1.5 text-[10.5px] font-medium text-faint ring-1 ring-line" title={def.availabilityNote}>
                 {def.availability === "planned" ? "planned" : "export"}
               </span>
             )}
           </div>
-          <div className="mt-0.5 truncate text-[11px] text-faint" title={compact ? (text ?? undefined) : undefined}>
-            {compact && text ? text : data.label === def.label ? cat.label : def.label}
-          </div>
+          {!far && (
+            <div className="mt-0.5 truncate text-[11px] text-faint" title={compact ? (text ?? undefined) : undefined}>
+              {compact && text ? text : data.label === def.label ? cat.label : def.label}
+            </div>
+          )}
         </div>
-        {st && <st.icon className={cn("mt-0.5 size-4 shrink-0", st.cls)} />}
+        {st && <st.icon className={cn("mt-0.5 shrink-0", far ? "size-3.5" : "size-4", st.cls)} />}
       </div>
 
-      {run && (run.status === "success" || run.status === "error" || run.status === "waiting") && (
+      {run && !far && (run.status === "success" || run.status === "error" || run.status === "waiting") && (
         <button
           className={cn(
             "nodrag nopan animate-pop absolute -top-3 right-3 z-10 flex h-6 items-center gap-1 rounded-full border bg-panel px-2 text-[10.5px] font-semibold transition-colors",
@@ -224,9 +261,9 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
           {drop.targetHandle && drop.targetHandle !== "in" ? ` → ${slots.find((x) => x.id === drop!.targetHandle)?.label ?? drop.targetHandle}` : ""}
         </div>
       )}
-      {text && !compact && <p className={cn("mx-3 mb-2.5 text-[11.5px] leading-snug text-muted", io ? "line-clamp-1" : "line-clamp-2")}>{text}</p>}
+      {text && !compact && !mid && <p className={cn("mx-3 mb-2.5 text-[11.5px] leading-snug text-muted", io ? "line-clamp-1" : "line-clamp-2")}>{text}</p>}
 
-      {run && data.kind !== "logic.input" && (run.error || (!compact && (run.output || run.detail || run.live || run.tools?.length))) && (
+      {run && data.kind !== "logic.input" && (run.error || (!compact && !mid && (run.output || run.detail || run.live || run.tools?.length))) && (
         <div
           className={cn(
             "mx-3 mb-2.5 rounded-md px-2 py-1.5 font-mono text-[10.5px] leading-snug",
@@ -255,29 +292,33 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
             <div key={h.id} className="relative flex h-5 items-center justify-end text-[11px] font-medium text-muted">
               {h.label}
               <Handle type="source" position={Position.Right} id={h.id} className="!-right-[12px]" style={{ top: "50%" }} />
-              {!isWired(`o:${h.id}`) && <FlowPlus offset={12} onClick={(e) => quickAdd(e, "flow", h.id, undefined, outs.findIndex((o) => o.id === h.id))} />}
+              {!far && !isWired(`o:${h.id}`) && <FlowPlus offset={12} onClick={(e) => quickAdd(e, "flow", h.id, undefined, outs.findIndex((o) => o.id === h.id))} />}
             </div>
           ))}
         </div>
       )}
       {outs.length === 1 && <Handle type="source" position={Position.Right} id={outs[0].id} title="Next step" />}
-      {outs.length === 1 && !isWired(`o:${outs[0].id}`) && (
+      {outs.length === 1 && !far && !isWired(`o:${outs[0].id}`) && (
         <div className="absolute top-1/2 right-0 -translate-y-1/2">
           <FlowPlus offset={0} onClick={(e) => quickAdd(e, "flow", outs[0].id)} />
         </div>
       )}
 
       {slots.length > 0 && (
-        <div className="relative flex border-t border-line">
+        <div className={cn("relative flex border-t border-line", far && "opacity-70")}>
           {slots.map((slot) => (
             <div
               key={slot.id}
-              className={cn("relative flex-1 pt-1.5 pb-2.5 text-center text-[10px] font-medium text-faint transition-colors", drop?.targetHandle === slot.id && "bg-accent-soft text-accent")}
+              className={cn(
+                "relative flex-1 text-center font-medium text-faint transition-colors",
+                far ? "pt-0.5 pb-1.5 text-[9px]" : "pt-1.5 pb-2.5 text-[10px]",
+                drop?.targetHandle === slot.id && "bg-accent-soft text-accent",
+              )}
               title={`${slot.label}${slot.required ? " (required)" : ""}${slot.multiple ? " — accepts several" : ""}`}>
-              {slot.label}
-              {slot.required && <span className="text-accent">*</span>}
+              <span className={cn(far && "sr-only")}>{slot.label}</span>
+              {slot.required && !far && <span className="text-accent">*</span>}
               <Handle type="target" position={Position.Bottom} id={slot.id} className="slot-handle" style={{ left: "50%" }} />
-              {(!isWired(`i:${slot.id}`) || slot.multiple) && (
+              {!far && (!isWired(`i:${slot.id}`) || slot.multiple) && (
                 <div className={cn("absolute top-full left-1/2 flex -translate-x-1/2 flex-col items-center", isWired(`i:${slot.id}`) && "opacity-0 transition-opacity group-hover:opacity-100")}>
                   <span className="h-3 w-px bg-line-strong" />
                   <button
@@ -294,7 +335,53 @@ function AkNodeView({ id, data, selected }: NodeProps<AkNode>) {
           ))}
         </div>
       )}
+
+      {!io && (
+        <div className="nodrag nopan absolute -top-3.5 left-2 z-10 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100" onMouseEnter={hoverIn} onMouseLeave={hoverOut}>
+          <GhostButton label="Duplicate step" onClick={() => useBuilder.getState().duplicateNodes([id])}>
+            <Copy className="size-3" />
+          </GhostButton>
+          <GhostButton label="Delete step" danger onClick={() => useBuilder.getState().deleteNodes([id])}>
+            <Trash2 className="size-3" />
+          </GhostButton>
+        </div>
+      )}
+
+      {peek && (
+        <div className={cn("pointer-events-none absolute top-0 z-50 w-[252px] rounded-xl border border-line bg-panel p-3 shadow-pop", far ? "left-full ml-3" : "left-full ml-4")}>
+          <div className="flex items-baseline gap-1.5">
+            <span className="truncate text-[11.5px] font-semibold">{data.label}</span>
+            <span className="shrink-0 text-[10.5px] font-medium text-faint">· {def.label}</span>
+          </div>
+          <p className="mt-1 line-clamp-3 text-[11px] leading-snug text-muted">{def.usage ?? def.description}</p>
+          {text && <p className="mt-1.5 line-clamp-2 rounded-md bg-subtle px-2 py-1 font-mono text-[10.5px] leading-snug text-muted">{text}</p>}
+          {run && (
+            <p className={cn("mt-1.5 line-clamp-2 text-[11px] leading-snug", run.status === "error" ? "text-err" : "text-faint")}>
+              {run.status === "running" ? (run.live ? `…${run.live.slice(-120)}` : "Running…") : (run.error ?? run.output ?? run.detail ?? run.status)}
+            </p>
+          )}
+        </div>
+      )}
     </div>
+  );
+}
+
+function GhostButton({ label, danger, onClick, children }: { label: string; danger?: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      className={cn(
+        "grid size-6 place-items-center rounded-full border bg-panel text-muted shadow-[0_0_0_4px_var(--canvas)] transition-colors",
+        danger ? "border-err/40 hover:border-err hover:bg-err/10 hover:text-err" : "border-line hover:border-accent hover:bg-accent hover:text-white",
+      )}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick();
+      }}
+      aria-label={label}
+      title={label}
+    >
+      {children}
+    </button>
   );
 }
 

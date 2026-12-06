@@ -16,11 +16,12 @@ import {
 } from "@xyflow/react";
 import {
   ArrowLeft, Plus, Undo2, Redo2, ZoomIn, ZoomOut, Maximize, Workflow, ShieldCheck, Play, Code2, MoreHorizontal, PanelLeft, PanelRight,
-  Copy, Download, Trash2, Keyboard, Check, Loader2, CircleAlert, LayoutTemplate,
+  Copy, Download, Trash2, Keyboard, Check, Loader2, CircleAlert, LayoutTemplate, Layers,
 } from "lucide-react";
 import { useBuilder, toWorkflow, isValidConnection, findCompatibleConnection, type AkNode, type AkEdge } from "@/lib/builder/store";
 import { autoLayout } from "@/lib/builder/layout";
-import { getProject, saveProject, duplicateProject, deleteProject, renameProject } from "@/lib/store/projects";
+import { getProject, saveProject, duplicateProject, deleteProject, renameProject, importProjects } from "@/lib/store/projects";
+import { groupAsSubgraph } from "@/lib/builder/group";
 import { useSettings } from "@/lib/store/settings";
 import { useHydrated } from "@/lib/store/local";
 import { validateWorkflow } from "@/lib/workflow/validate";
@@ -99,6 +100,12 @@ function BuilderInner({ project }: { project: Project }) {
   const { zoom } = useViewport();
   const wrapper = useRef<HTMLDivElement>(null);
 
+  // Semantic zoom: the canvas melts into chips when zoomed out, and detail returns as you zoom in.
+  const setZoomTier = useBuilder((s) => s.setZoomTier);
+  useEffect(() => {
+    setZoomTier(zoom < 0.6 ? 0 : zoom < 0.82 ? 1 : 2);
+  }, [zoom, setZoomTier]);
+
   const load = useBuilder((s) => s.load);
   const nodes = useBuilder((s) => s.nodes);
   const edges = useBuilder((s) => s.edges);
@@ -106,7 +113,7 @@ function BuilderInner({ project }: { project: Project }) {
   const revision = useBuilder((s) => s.revision);
   const canUndo = useBuilder((s) => s.past.length > 0);
   const canRedo = useBuilder((s) => s.future.length > 0);
-  const { onNodesChange, onEdgesChange, connect, addNode, undo, redo, deleteNodes, duplicateNodes, setPositions, select, setName, setHighlight } = useBuilder.getState();
+  const { onNodesChange, onEdgesChange, connect, reconnectEdge, addNode, undo, redo, deleteNodes, duplicateNodes, setPositions, select, setName, setHighlight } = useBuilder.getState();
 
   const [description, setDescription] = useState(project.description);
   const [saved, setSaved] = useState<"saved" | "saving" | "unsaved">("saved");
@@ -219,6 +226,19 @@ function BuilderInner({ project }: { project: Project }) {
     requestAnimationFrame(() => rf.fitView({ padding: 0.2, duration: 400, maxZoom: 1 }));
   }, [rf, setPositions]);
 
+  const groupSelection = useCallback(() => {
+    const s = useBuilder.getState();
+    const res = groupAsSubgraph({ nodes: s.nodes, edges: s.edges, ids: s.nodes.filter((n) => n.selected).map((n) => n.id), parentName: s.projectName });
+    if (!res.ok) {
+      toast(res.error, { tone: "error" });
+      return;
+    }
+    s.checkpoint("group");
+    importProjects([res.child]);
+    useBuilder.setState((st) => ({ nodes: res.nodes, edges: res.edges, revision: st.revision + 1 }));
+    toast(`Grouped ${res.grouped} steps into a subgraph`, { description: "Saved as its own workflow. Open it from Projects to edit." });
+  }, []);
+
   const openExport = useCallback(() => {
     save();
     const s = useBuilder.getState();
@@ -255,6 +275,9 @@ function BuilderInner({ project }: { project: Project }) {
       } else if (mod && e.key.toLowerCase() === "d") {
         e.preventDefault();
         if (sel.length) duplicateNodes(sel);
+      } else if (mod && e.key.toLowerCase() === "g") {
+        e.preventDefault();
+        groupSelection();
       } else if (mod && e.key.toLowerCase() === "s") {
         e.preventDefault();
         save();
@@ -282,7 +305,7 @@ function BuilderInner({ project }: { project: Project }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [deleteNodes, duplicateNodes, onEdgesChange, redo, undo, rf, save, select, openPickerAt]);
+  }, [deleteNodes, duplicateNodes, onEdgesChange, redo, undo, rf, save, select, openPickerAt, groupSelection]);
 
   const onDrop = useCallback(
     (e: React.DragEvent) => {
@@ -410,6 +433,8 @@ function BuilderInner({ project }: { project: Project }) {
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
               onConnect={connect}
+              onReconnect={(oldEdge, c) => reconnectEdge(oldEdge.id, c)}
+              edgesReconnectable
               isValidConnection={(c) => isValidConnection(useBuilder.getState().nodes, c)}
               snapToGrid={settings.snapToGrid}
               snapGrid={[20, 20]}
@@ -418,7 +443,7 @@ function BuilderInner({ project }: { project: Project }) {
               multiSelectionKeyCode={["Meta", "Control"]}
               minZoom={0.15}
               maxZoom={2}
-              defaultEdgeOptions={{ type: "ak" }}
+              defaultEdgeOptions={{ type: "ak", reconnectable: true }}
               connectionRadius={40}
               onConnectEnd={(event, state) => {
                 if (state.isValid || !state.fromHandle) return;
@@ -456,6 +481,13 @@ function BuilderInner({ project }: { project: Project }) {
               )}
             </ReactFlow>
             <CanvasControls zoom={zoom} onArrange={arrange} onAdd={(x, y) => openPickerAt(x, y)} />
+            {nodes.filter((n) => n.selected && n.data.kind !== "logic.input" && n.data.kind !== "logic.output").length >= 2 && (
+              <div className="absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded-xl border border-line bg-panel/95 p-1 shadow-pop backdrop-blur">
+                <Button variant="outline" size="sm" onClick={groupSelection} title="Group selection as subgraph (⌘G)">
+                  <Layers /> Group as subgraph
+                </Button>
+              </div>
+            )}
           </div>
           {bottom && (
             <ResizableBottom maximized={panelMax}>
@@ -503,6 +535,7 @@ function BuilderInner({ project }: { project: Project }) {
             ["Delete selection", "⌫"],
             ["Duplicate", "⌘D"],
             ["Copy / Paste", "⌘C / ⌘V"],
+            ["Group as subgraph", "⌘G"],
             ["Select all", "⌘A"],
             ["Box select", "Shift + drag"],
             ["Multi-select", "⌘ + click"],
